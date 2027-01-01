@@ -247,14 +247,7 @@ unsafe extern "system" fn window_proc(
                 refresh_chat_control(hwnd);
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            set_noxy_mood(
-                hwnd,
-                if wparam == 1 {
-                    NoxyMood::Concerned
-                } else {
-                    NoxyMood::Speaking
-                },
-            );
+            set_noxy_mood(hwnd, if wparam == 1 { NoxyMood::Concerned } else { NoxyMood::Speaking });
             0
         }
         WM_ERASEBKGND => 1,
