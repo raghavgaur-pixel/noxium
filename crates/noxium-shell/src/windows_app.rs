@@ -392,6 +392,7 @@ unsafe extern "system" fn window_proc(
                 GAMING_VIEW.store(true, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
+                    sync_noxy_animation_timers(hwnd);
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
                 0
@@ -401,6 +402,7 @@ unsafe extern "system" fn window_proc(
                 GAMING_VIEW.store(false, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
+                    sync_noxy_animation_timers(hwnd);
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
                 0
@@ -408,9 +410,9 @@ unsafe extern "system" fn window_proc(
                 COMPANION_VIEW.store(false, Ordering::Relaxed);
                 PREFERENCES_VIEW.store(true, Ordering::Relaxed);
                 GAMING_VIEW.store(false, Ordering::Relaxed);
-                GAMING_VIEW.store(false, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
+                    sync_noxy_animation_timers(hwnd);
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
                 0
@@ -1609,7 +1611,7 @@ unsafe fn paint_gaming_dashboard(hwnd: HWND) {
         hdc,
         264,
         111,
-        "Noxium watches foreground changes, not process memory.",
+        "Event-driven detection. Only saved executable names are matched.",
         12,
         FW_NORMAL,
         color(154, 150, 164),
@@ -1622,10 +1624,20 @@ unsafe fn paint_gaming_dashboard(hwnd: HWND) {
         hdc,
         292,
         210,
-        if game_mode_enabled() { "ENABLED" } else { "DISABLED" },
+        if !FOREGROUND_MONITOR_READY.load(Ordering::Relaxed) {
+            "UNAVAILABLE"
+        } else if game_mode_enabled() {
+            "ENABLED"
+        } else {
+            "DISABLED"
+        },
         19,
         FW_BOLD,
-        if game_mode_enabled() { color(255, 20, 94) } else { color(170, 165, 178) },
+        if game_mode_enabled() && FOREGROUND_MONITOR_READY.load(Ordering::Relaxed) {
+            color(255, 20, 94)
+        } else {
+            color(170, 165, 178)
+        },
     );
     draw_text(
         hdc,
