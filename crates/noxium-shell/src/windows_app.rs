@@ -54,6 +54,7 @@ const GEMINI_VALIDATE_BUTTON_ID: u16 = 2_002;
 const GEMINI_REMOVE_BUTTON_ID: u16 = 2_003;
 const WM_APP_GEMINI_VALIDATION: u32 = 0x8001;
 const WM_APP_NOXY_REPLY: u32 = 0x8002;
+const WM_APP_NOXY_DELTA: u32 = 0x8005;
 const CHAT_HISTORY_ID: u16 = 2_004;
 const CHAT_INPUT_ID: u16 = 2_005;
 const CHAT_SEND_ID: u16 = 2_006;
@@ -85,6 +86,7 @@ static FOREGROUND_MONITOR_READY: AtomicBool = AtomicBool::new(false);
 static TRAY_ICON_READY: AtomicBool = AtomicBool::new(false);
 static GLOBAL_HOTKEY_READY: AtomicBool = AtomicBool::new(false);
 static NOXY_BUSY: AtomicBool = AtomicBool::new(false);
+static NOXY_DELTA_POSTED: AtomicBool = AtomicBool::new(false);
 static NOXY_EYES: OnceLock<Mutex<NoxyEyes>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,7 +347,16 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_APP_NOXY_DELTA => {
+            NOXY_DELTA_POSTED.store(false, Ordering::Release);
+            unsafe {
+                refresh_chat_control(hwnd);
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
+            0
+        }
         WM_APP_NOXY_REPLY => {
+            NOXY_DELTA_POSTED.store(false, Ordering::Release);
             NOXY_BUSY.store(false, Ordering::Relaxed);
             unsafe {
                 EnableWindow(GetDlgItem(hwnd, CHAT_SEND_ID as i32), 1);
@@ -918,7 +929,36 @@ fn finish_pending_message(reply: &str) {
     }
 }
 
-fn connect_and_talk_to_noxy(prompt: &str) -> Result<String, NoxyFailure> {
+fn append_noxy_delta(delta: &str) {
+    if delta.is_empty() {
+        return;
+    }
+    if let Ok(mut log) = noxy_chat_log().lock() {
+        if let Some(index) = log.rfind(PENDING_REPLY) {
+            log.replace_range(index..index + PENDING_REPLY.len(), "");
+        }
+        log.push_str(delta);
+        trim_chat_log(&mut log);
+    }
+}
+
+fn finish_streamed_noxy_reply() {
+    if let Ok(mut log) = noxy_chat_log().lock() {
+        log.push_str("\\r\\n\\r\\n");
+        trim_chat_log(&mut log);
+    }
+}
+
+fn notify_noxy_delta(hwnd: HWND) {
+    if !NOXY_DELTA_POSTED.swap(true, Ordering::AcqRel) {
+        unsafe { PostMessageW(hwnd, WM_APP_NOXY_DELTA, 0, 0) };
+    }
+}
+
+fn connect_and_talk_to_noxy<F>(prompt: &str, mut on_delta: F) -> Result<String, NoxyFailure>
+where
+    F: FnMut(&str),
+{
     let api_key = WindowsCredentialStore
         .read_gemini_key()
         .map_err(|_| NoxyFailure::MissingKey)?
@@ -939,7 +979,10 @@ fn connect_and_talk_to_noxy(prompt: &str) -> Result<String, NoxyFailure> {
         );
     }
     let session = session.as_mut().ok_or(NoxyFailure::Connection)?;
-    runtime.block_on(client.send(session, prompt)).map(|reply| reply.text).map_err(|error| {
+    runtime
+        .block_on(client.send_streaming(session, prompt, |delta| on_delta(delta)))
+        .map(|reply| reply.text)
+        .map_err(|error| {
         match error {
             GeminiError::Provider { status: 401, .. }
             | GeminiError::InvalidApiKey
@@ -996,12 +1039,17 @@ fn send_noxy_message(hwnd: HWND) {
     let worker = thread::Builder::new()
         .name("noxium-noxy-conversation".to_owned())
         .spawn(move || {
-            let result = connect_and_talk_to_noxy(&prompt);
+            let window = window_handle as HWND;
+            let result = connect_and_talk_to_noxy(&prompt, |delta| {
+                append_noxy_delta(delta);
+                notify_noxy_delta(window);
+            });
             let had_error = result.is_err();
             let response = match result {
-                Ok(reply) => {
+                Ok(_reply) => {
                     set_status("NOXY IS HERE");
-                    reply
+                    finish_streamed_noxy_reply();
+                    String::new()
                 }
                 Err(NoxyFailure::MissingKey) => {
                     COMPANION_READY.store(false, Ordering::Relaxed);
@@ -1021,7 +1069,6 @@ fn send_noxy_message(hwnd: HWND) {
             };
             finish_pending_message(&response);
             NOXY_BUSY.store(false, Ordering::Relaxed);
-            let window = window_handle as HWND;
             unsafe {
                 PostMessageW(window, WM_APP_NOXY_REPLY, if had_error { 1 } else { 0 }, 0);
             }
