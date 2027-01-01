@@ -72,6 +72,8 @@ static NOXY_SESSION: OnceLock<Mutex<Option<noxium_companion::GeminiSession>>> = 
 static COMPANION_READY: AtomicBool = AtomicBool::new(false);
 static COMPANION_VIEW: AtomicBool = AtomicBool::new(false);
 static PREFERENCES_VIEW: AtomicBool = AtomicBool::new(false);
+static TRAY_ICON_READY: AtomicBool = AtomicBool::new(false);
+static GLOBAL_HOTKEY_READY: AtomicBool = AtomicBool::new(false);
 static NOXY_BUSY: AtomicBool = AtomicBool::new(false);
 static NOXY_EYES: OnceLock<Mutex<NoxyEyes>> = OnceLock::new();
 
@@ -164,11 +166,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         SetTimer(hwnd, TIMER_EYE_BLINK, 4_300, None);
 
         match windows_lifecycle::install_tray_icon(hwnd) {
-            Ok(()) => set_status("NOXIUM IS RUNNING / AVAILABLE FROM THE SYSTEM TRAY"),
-            Err(error) => set_status(&format!("SYSTEM TRAY UNAVAILABLE / {error}")),
+            Ok(()) => {
+                TRAY_ICON_READY.store(true, Ordering::Relaxed);
+                set_status("NOXIUM IS RUNNING / AVAILABLE FROM THE SYSTEM TRAY");
+            }
+            Err(error) => {
+                TRAY_ICON_READY.store(false, Ordering::Relaxed);
+                set_status(&format!("SYSTEM TRAY UNAVAILABLE / {error}"));
+            }
         }
-        if let Err(error) = windows_lifecycle::register_global_hotkey(hwnd) {
-            set_status(&format!("GLOBAL SHORTCUT UNAVAILABLE / {error}"));
+        match windows_lifecycle::register_global_hotkey(hwnd) {
+            Ok(()) => GLOBAL_HOTKEY_READY.store(true, Ordering::Relaxed),
+            Err(error) => {
+                GLOBAL_HOTKEY_READY.store(false, Ordering::Relaxed);
+                set_status(&format!("GLOBAL SHORTCUT UNAVAILABLE / {error}"));
+            }
         }
 
         let start_hidden = std::env::args().any(|argument| argument == "--background");
@@ -201,9 +213,14 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if message == windows_lifecycle::taskbar_created_message() {
-        if let Err(error) = windows_lifecycle::install_tray_icon(hwnd) {
-            set_status(&format!("SYSTEM TRAY RECONNECT FAILED / {error}"));
+    let taskbar_created = windows_lifecycle::taskbar_created_message();
+    if taskbar_created != 0 && message == taskbar_created {
+        match windows_lifecycle::install_tray_icon(hwnd) {
+            Ok(()) => TRAY_ICON_READY.store(true, Ordering::Relaxed),
+            Err(error) => {
+                TRAY_ICON_READY.store(false, Ordering::Relaxed);
+                set_status(&format!("SYSTEM TRAY RECONNECT FAILED / {error}"));
+            }
         }
         return 0;
     }
@@ -211,8 +228,14 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_CREATE => 0,
         WM_CLOSE => {
-            unsafe { ShowWindow(hwnd, SW_HIDE) };
-            set_status_and_redraw(hwnd, "RUNNING IN THE BACKGROUND / OPEN FROM THE SYSTEM TRAY");
+            if !TRAY_ICON_READY.load(Ordering::Relaxed)
+                && !GLOBAL_HOTKEY_READY.load(Ordering::Relaxed)
+            {
+                unsafe { DestroyWindow(hwnd) };
+            } else {
+                unsafe { ShowWindow(hwnd, SW_HIDE) };
+                set_status_and_redraw(hwnd, "RUNNING IN THE BACKGROUND / OPEN FROM THE SYSTEM TRAY");
+            }
             0
         }
         WM_HOTKEY if wparam == GLOBAL_TOGGLE_HOTKEY_ID as usize => {
@@ -358,6 +381,8 @@ unsafe extern "system" fn window_proc(
             unsafe {
                 windows_lifecycle::remove_tray_icon(hwnd);
                 windows_lifecycle::unregister_global_hotkey(hwnd);
+                TRAY_ICON_READY.store(false, Ordering::Relaxed);
+                GLOBAL_HOTKEY_READY.store(false, Ordering::Relaxed);
                 KillTimer(hwnd, TIMER_EYE_BLINK);
                 KillTimer(hwnd, TIMER_EYE_ANIMATION);
                 KillTimer(hwnd, TIMER_MOOD_RESET);

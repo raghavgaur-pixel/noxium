@@ -17,7 +17,7 @@ Noxium is a Rust-first Windows desktop companion and control centre. It is being
 ## Workspace
 
 - `noxium-core`: versioned configuration, theme tokens, gaming profile model, and secret storage adapter.
-- `noxium-shell`: native Win32 application shell with an early dark dashboard.
+- `noxium-shell`: native Win32 application shell with system-tray residency, a global show/hide shortcut, opt-in sign-in startup, and an early dark dashboard.
 - `noxium-companion`: Noxy's friendly Gemini-powered companion client with stateless local conversation history and secure key validation.
 - `docs/`: architecture, roadmap, performance contract, and privacy model.
 
