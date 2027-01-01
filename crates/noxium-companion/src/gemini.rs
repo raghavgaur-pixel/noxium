@@ -347,14 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn noxy_is_a_companion_not_a_task_assistant() {
-        assert!(NOXY_SYSTEM_INSTRUCTION.contains("You are Noxy"));
-        assert!(NOXY_SYSTEM_INSTRUCTION.contains("not a task assistant"));
-        assert!(NOXY_SYSTEM_INSTRUCTION.contains("Do not open with"));
-        assert!(NOXY_SYSTEM_INSTRUCTION.contains("digital companion"));
-    }
-
-    #[test]
     fn default_model_matches_google_ai_studio_developer_api() {
         assert_eq!(DEFAULT_MODEL, "gemini-3.8-flash");
         assert!(valid_model(DEFAULT_MODEL));

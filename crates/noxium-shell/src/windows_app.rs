@@ -186,6 +186,19 @@ unsafe extern "system" fn window_proc(
             unsafe { layout_companion_controls(hwnd) };
             0
         }
+        WM_MOUSEMOVE => {
+            if COMPANION_VIEW.load(Ordering::Relaxed) {
+                let packed = lparam as u32;
+                let x = (packed & 0xFFFF) as u16 as i32;
+                let y = ((packed >> 16) & 0xFFFF) as u16 as i32;
+                update_noxy_gaze(hwnd, x, y);
+            }
+            0
+        }
+        WM_TIMER => {
+            handle_noxy_timer(hwnd, wparam as usize);
+            0
+        }
         WM_COMMAND => {
             let control_id = (wparam & 0xFFFF) as u16;
             let notification = ((wparam >> 16) & 0xFFFF) as u16;
@@ -195,6 +208,18 @@ unsafe extern "system" fn window_proc(
             } else if notification == 0 && control_id == GEMINI_REMOVE_BUTTON_ID {
                 remove_gemini_key(hwnd);
                 0
+            } else if notification == 0 && control_id == CHAT_SEND_ID {
+                send_noxy_message(hwnd);
+                0
+            } else if notification == 0 && control_id == CHAT_CLEAR_ID {
+                clear_noxy_conversation(hwnd);
+                0
+            } else if control_id == CHAT_INPUT_ID && notification == 0x0100 {
+                set_noxy_mood(hwnd, NoxyMood::Focused);
+                0
+            } else if control_id == CHAT_INPUT_ID && notification == 0x0200 {
+                set_noxy_mood(hwnd, NoxyMood::Idle);
+                0
             } else {
                 unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
             }
@@ -203,13 +228,42 @@ unsafe extern "system" fn window_proc(
             unsafe {
                 EnableWindow(GetDlgItem(hwnd, GEMINI_VALIDATE_BUTTON_ID as i32), 1);
                 EnableWindow(GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32), 1);
+                layout_companion_controls(hwnd);
+                refresh_chat_control(hwnd);
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
+            if COMPANION_READY.load(Ordering::Relaxed) && current_chat_log().is_empty() {
+                set_chat_log("Noxy: Hey. I'm here. No agenda, no pressure — what's on your mind?");
+                unsafe { refresh_chat_control(hwnd) };
+                set_noxy_mood(hwnd, NoxyMood::Speaking);
+            }
+            0
+        }
+        WM_APP_NOXY_REPLY => {
+            NOXY_BUSY.store(false, Ordering::Relaxed);
+            unsafe {
+                EnableWindow(GetDlgItem(hwnd, CHAT_SEND_ID as i32), 1);
+                layout_companion_controls(hwnd);
+                refresh_chat_control(hwnd);
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
+            set_noxy_mood(
+                hwnd,
+                if wparam == 1 {
+                    NoxyMood::Concerned
+                } else {
+                    NoxyMood::Speaking
+                },
+            );
             0
         }
         WM_ERASEBKGND => 1,
         WM_PAINT => {
-            unsafe { paint_dashboard(hwnd) };
+            if COMPANION_VIEW.load(Ordering::Relaxed) {
+                unsafe { paint_noxy_dashboard(hwnd) };
+            } else {
+                unsafe { paint_dashboard(hwnd) };
+            }
             0
         }
         WM_LBUTTONUP => {
@@ -239,7 +293,12 @@ unsafe extern "system" fn window_proc(
             }
         }
         WM_DESTROY => {
-            unsafe { PostQuitMessage(0) };
+            unsafe {
+                KillTimer(hwnd, TIMER_EYE_BLINK);
+                KillTimer(hwnd, TIMER_EYE_ANIMATION);
+                KillTimer(hwnd, TIMER_MOOD_RESET);
+                PostQuitMessage(0);
+            }
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
