@@ -217,7 +217,7 @@ fn draw_text(
     y: i32,
     value: &str,
     size: i32,
-    weight: u32,
+    weight: i32,
     foreground: u32,
 ) {
     let face = wide("Segoe UI");
@@ -227,7 +227,7 @@ fn draw_text(
             0,
             0,
             0,
-            weight as i32,
+            weight,
             0,
             0,
             0,
