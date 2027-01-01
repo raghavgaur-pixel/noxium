@@ -1576,6 +1576,14 @@ fn sync_noxy_animation_timers(hwnd: HWND) {
             KillTimer(hwnd, TIMER_EYE_BLINK);
             KillTimer(hwnd, TIMER_EYE_ANIMATION);
             KillTimer(hwnd, TIMER_MOOD_RESET);
+            if let Some(eyes) = NOXY_EYES.get()
+                && let Ok(mut eyes) = eyes.lock()
+            {
+                eyes.mood = NoxyMood::Idle;
+                eyes.target_x = 0;
+                eyes.target_y = 0;
+                eyes.blink_step = 0;
+            }
         }
     }
 }
