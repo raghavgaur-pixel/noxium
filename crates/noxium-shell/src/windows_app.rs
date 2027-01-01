@@ -28,9 +28,8 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
         EnableWindow, GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
-        IDC_ARROW,
-        LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW,
-        SetWindowTextW, ShowWindow, TranslateMessage, WM_COMMAND, WM_CREATE, WM_DESTROY,
+        IDC_ARROW, LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
+        SW_SHOW, SetWindowTextW, ShowWindow, TranslateMessage, WM_COMMAND, WM_CREATE, WM_DESTROY,
         WM_ERASEBKGND, WM_LBUTTONUP, WM_PAINT, WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD,
         WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
     },
@@ -260,13 +259,13 @@ unsafe fn layout_companion_controls(hwnd: HWND) {
 unsafe fn begin_gemini_validation(hwnd: HWND) {
     let edit = unsafe { GetDlgItem(hwnd, GEMINI_KEY_EDIT_ID as i32) };
     if edit.is_null() {
-        set_status("GEMINI INPUT CONTROL UNAVAILABLE");
+        set_status_and_redraw(hwnd, "GEMINI INPUT CONTROL UNAVAILABLE");
         return;
     }
 
     let length = unsafe { GetWindowTextLengthW(edit) };
     if length <= 0 {
-        set_status("PASTE YOUR GOOGLE AI STUDIO API KEY FIRST");
+        set_status_and_redraw(hwnd, "PASTE YOUR GOOGLE AI STUDIO API KEY FIRST");
         return;
     }
 
@@ -274,24 +273,24 @@ unsafe fn begin_gemini_validation(hwnd: HWND) {
     let copied = unsafe { GetWindowTextW(edit, buffer.as_mut_ptr(), buffer.len() as i32) };
     if copied <= 0 {
         buffer.fill(0);
-        set_status("COULD NOT READ THE API KEY FIELD");
+        set_status_and_redraw(hwnd, "COULD NOT READ THE API KEY FIELD");
         return;
     }
 
     let key = Zeroizing::new(String::from_utf16_lossy(&buffer[..copied as usize]));
     buffer.fill(0);
     if key.trim().is_empty() {
-        set_status("PASTE YOUR GOOGLE AI STUDIO API KEY FIRST");
+        set_status_and_redraw(hwnd, "PASTE YOUR GOOGLE AI STUDIO API KEY FIRST");
         return;
     }
 
     if let Err(error) = WindowsCredentialStore.store_gemini_key(&key) {
-        set_status(&format!("WINDOWS CREDENTIAL MANAGER ERROR: {error}"));
+        set_status_and_redraw(hwnd, &format!("WINDOWS CREDENTIAL MANAGER ERROR: {error}"));
         return;
     }
 
     let key_for_client = Zeroizing::new(key.to_string());
-    set_status("KEY SAVED LOCALLY / CHECKING GOOGLE ACCESS...");
+    set_status_and_redraw(hwnd, "KEY SAVED LOCALLY / CHECKING GOOGLE ACCESS...");
     unsafe { SetWindowTextW(edit, wide("").as_ptr()) };
 
     let window_handle = hwnd as isize;
@@ -300,9 +299,8 @@ unsafe fn begin_gemini_validation(hwnd: HWND) {
         EnableWindow(GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32), 0);
     }
 
-    let worker = thread::Builder::new()
-        .name("noxium-gemini-validation".to_owned())
-        .spawn(move || {
+    let worker =
+        thread::Builder::new().name("noxium-gemini-validation".to_owned()).spawn(move || {
             let result = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(runtime) => Some(runtime.block_on(async move {
                     let client = GeminiClient::new(key_for_client.to_string())?;
@@ -314,11 +312,14 @@ unsafe fn begin_gemini_validation(hwnd: HWND) {
             let message = match result {
                 None => "VALIDATION WORKER COULD NOT START / KEY RETAINED",
                 Some(Ok(())) => "GEMINI CONNECTED / KEY STORED IN WINDOWS CREDENTIAL MANAGER",
-                Some(Err(GeminiError::Provider { status: 401 | 403, .. }))
+                Some(Err(GeminiError::Provider { status: 401, .. }))
                 | Some(Err(GeminiError::InvalidApiKey))
                 | Some(Err(GeminiError::MissingApiKey)) => {
                     let _ = WindowsCredentialStore.delete_gemini_key();
                     "GEMINI REJECTED THE KEY / REMOVED FROM CREDENTIAL MANAGER"
+                }
+                Some(Err(GeminiError::Provider { status: 403, .. })) => {
+                    "GEMINI ACCESS RESTRICTED / KEY RETAINED FOR SETTINGS REVIEW"
                 }
                 Some(Err(_)) => "GEMINI COULD NOT BE VERIFIED / KEY RETAINED FOR RETRY",
             };
@@ -336,15 +337,21 @@ unsafe fn begin_gemini_validation(hwnd: HWND) {
             EnableWindow(GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32), 1);
             InvalidateRect(hwnd, ptr::null(), 0);
         }
-        set_status("VALIDATION WORKER COULD NOT START / KEY RETAINED");
+        set_status_and_redraw(hwnd, "VALIDATION WORKER COULD NOT START / KEY RETAINED");
     }
 }
 
+fn set_status_and_redraw(hwnd: HWND, message: &str) {
+    set_status(message);
+    unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+}
+
 fn remove_gemini_key(hwnd: HWND) {
-    match WindowsCredentialStore.delete_gemini_key() {
-        Ok(()) => set_status("GEMINI KEY REMOVED FROM WINDOWS CREDENTIAL MANAGER"),
-        Err(_) => set_status("COULD NOT REMOVE GEMINI KEY"),
-    }
+    let message = match WindowsCredentialStore.delete_gemini_key() {
+        Ok(()) => "GEMINI KEY REMOVED FROM WINDOWS CREDENTIAL MANAGER",
+        Err(_) => "COULD NOT REMOVE GEMINI KEY",
+    };
+    set_status_and_redraw(hwnd, message);
 
     let edit = unsafe { GetDlgItem(hwnd, GEMINI_KEY_EDIT_ID as i32) };
     if !edit.is_null() {
