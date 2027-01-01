@@ -1,10 +1,16 @@
-//! Small, versioned configuration model with atomic writes.
+//! Small, versioned configuration model with durable atomic writes.
 
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::{Path, PathBuf}};
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 use thiserror::Error;
 
 const CONFIG_VERSION: u32 = 1;
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppConfig {
@@ -34,8 +40,15 @@ impl Default for AppConfig {
             version: CONFIG_VERSION,
             theme: "noxium-dark".into(),
             launch_on_startup: false,
-            gaming: GamingPreferences { enabled: false, suppress_notifications: false, pause_nonessential_surfaces: true },
-            companion: CompanionPreferences { enabled: false, model: "gemini-2.5-flash".into() },
+            gaming: GamingPreferences {
+                enabled: false,
+                suppress_notifications: false,
+                pause_nonessential_surfaces: true,
+            },
+            companion: CompanionPreferences {
+                enabled: false,
+                model: "gemini-2.5-flash".into(),
+            },
         }
     }
 }
@@ -52,29 +65,50 @@ pub enum ConfigError {
 
 impl AppConfig {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        if !path.exists() { return Ok(Self::default()); }
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+
         let config: Self = serde_json::from_slice(&fs::read(path)?)?;
-        if config.version != CONFIG_VERSION { return Err(ConfigError::UnsupportedVersion(config.version)); }
+        if config.version != CONFIG_VERSION {
+            return Err(ConfigError::UnsupportedVersion(config.version));
+        }
+
         Ok(config)
     }
 
-    /// Write through a sibling temporary file before replacing the destination.
+    /// Persist through a unique sibling temporary file, then atomically replace the target.
     pub fn save_atomic(&self, path: &Path) -> Result<(), ConfigError> {
-        if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+
         let temp = temporary_path(path);
-        let bytes = serde_json::to_vec_pretty(self)?;
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        replace_file(&temp, path)?;
+        let write_result = (|| -> Result<(), std::io::Error> {
+            let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+            file.write_all(&serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&temp);
+            return Err(ConfigError::Io(error));
+        }
+
+        if let Err(error) = replace_file(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(ConfigError::Io(error));
+        }
+
         Ok(())
     }
 }
 
 fn temporary_path(path: &Path) -> PathBuf {
+    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut name = path.as_os_str().to_os_string();
-    name.push(".tmp");
+    name.push(format!(".{}.{}.tmp", std::process::id(), sequence));
     PathBuf::from(name)
 }
 
@@ -87,29 +121,59 @@ fn replace_file(from: &Path, to: &Path) -> Result<(), std::io::Error> {
 fn replace_file(from: &Path, to: &Path) -> Result<(), std::io::Error> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
     let from_w: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
     let to_w: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+
     // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
     let result = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0x1 | 0x8) };
-    if result == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn defaults_are_safe_and_opt_in() {
-        let c = AppConfig::default();
-        assert!(!c.launch_on_startup);
-        assert!(!c.gaming.enabled);
-        assert!(!c.companion.enabled);
-    }
-    #[test]
-    fn config_round_trips() {
-        let p = std::env::temp_dir().join(format!("noxium-config-{}.json", std::process::id()));
         let config = AppConfig::default();
-        config.save_atomic(&p).unwrap();
-        assert_eq!(AppConfig::load(&p).unwrap(), config);
-        let _ = fs::remove_file(p);
+        assert!(!config.launch_on_startup);
+        assert!(!config.gaming.enabled);
+        assert!(!config.companion.enabled);
+    }
+
+    #[test]
+    fn config_round_trips_and_replaces_existing_file() {
+        let path = std::env::temp_dir().join(format!(
+            "noxium-config-{}-{}.json",
+            std::process::id(),
+            TEMP_FILE_SEQUENCE.load(Ordering::Relaxed)
+        ));
+
+        let config = AppConfig::default();
+        config.save_atomic(&path).unwrap();
+        assert_eq!(AppConfig::load(&path).unwrap(), config);
+
+        let mut updated = config.clone();
+        updated.theme = "noxium-test".into();
+        updated.save_atomic(&path).unwrap();
+        assert_eq!(AppConfig::load(&path).unwrap(), updated);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn unsupported_versions_fail_closed() {
+        let path = std::env::temp_dir().join(format!("noxium-invalid-{}.json", std::process::id()));
+        fs::write(&path, r#"{"version":999}"#).unwrap();
+        assert!(matches!(
+            AppConfig::load(&path),
+            Err(ConfigError::UnsupportedVersion(999))
+        ));
+        let _ = fs::remove_file(path);
     }
 }

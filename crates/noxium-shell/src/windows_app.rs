@@ -1,51 +1,302 @@
-//! Minimal Win32 shell. The custom renderer is a later milestone.
+//! Lightweight Win32 bootstrap UI. The production renderer will move to Direct2D/DirectWrite.
 
-use std::{ffi::OsString, mem, os::windows::ffi::OsStringExt, ptr};
-use windows_sys::Win32::{
-    Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
-    Graphics::Gdi::{BeginPaint, EndPaint, FillRect, CreateSolidBrush, PAINTSTRUCT, SetBkMode, SetTextColor, TextOutW, TRANSPARENT},
-    UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG, SW_SHOW, WM_DESTROY, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW},
-};
+use std::{ffi::OsStr, mem, os::windows::ffi::OsStrExt, ptr};
+
 use noxium_core::theme::NOXIUM_DARK;
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Graphics::Gdi::{
+        BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+        PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TextOutW,
+        DEFAULT_CHARSET, DEFAULT_PITCH, FW_BOLD, FW_NORMAL, OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FF_DONTCARE, TRANSPARENT,
+    },
+    System::LibraryLoader::GetModuleHandleW,
+    UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
+        LoadCursorW, PostQuitMessage, RegisterClassW, ShowWindow, TranslateMessage, CS_HREDRAW,
+        CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_PAINT,
+        WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    },
+};
 
-const CLASS: &str = "NoxiumNativeWindow";
-const TITLE: &str = "Noxium";
+const CLASS_NAME: &str = "NoxiumNativeWindow";
+const WINDOW_TITLE: &str = "Noxium";
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     unsafe {
-        let instance = 0 as HINSTANCE;
-        let class_name = wide(CLASS);
-        let window_title = wide(TITLE);
-        let wnd = WNDCLASSW { style: CS_HREDRAW | CS_VREDRAW, lpfnWndProc: Some(window_proc), hInstance: instance,
-            lpszClassName: class_name.as_ptr(), hCursor: LoadCursorW(0, IDC_ARROW), hIcon: 0, hbrBackground: 0,
-            cbClsExtra: 0, cbWndExtra: 0, lpszMenuName: ptr::null() };
-        if RegisterClassW(&wnd) == 0 { return Err(std::io::Error::last_os_error().into()); }
-        let hwnd = CreateWindowExW(0, class_name.as_ptr(), window_title.as_ptr(), WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1180, 760, 0, 0, instance, ptr::null());
-        if hwnd == 0 { return Err(std::io::Error::last_os_error().into()); }
+        let instance = GetModuleHandleW(ptr::null());
+        if instance.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+
+        let class_name = wide(CLASS_NAME);
+        let window_title = wide(WINDOW_TITLE);
+        let window_class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(window_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: instance,
+            hIcon: ptr::null_mut(),
+            hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
+            hbrBackground: ptr::null_mut(),
+            lpszMenuName: ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+
+        if RegisterClassW(&window_class) == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            window_title.as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1240,
+            820,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            instance,
+            ptr::null(),
+        );
+        if hwnd.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+
         ShowWindow(hwnd, SW_SHOW);
-        let mut msg: MSG = mem::zeroed();
-        while GetMessageW(&mut msg, 0, 0, 0) > 0 { TranslateMessage(&msg); DispatchMessageW(&msg); }
+
+        let mut message: MSG = mem::zeroed();
+        loop {
+            let result = GetMessageW(&mut message, ptr::null_mut(), 0, 0);
+            if result == -1 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            if result == 0 {
+                break;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
+
     Ok(())
 }
 
-unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match msg {
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_ERASEBKGND => 1,
         WM_PAINT => {
-            let mut ps: PAINTSTRUCT = unsafe { mem::zeroed() };
-            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            let bg = unsafe { CreateSolidBrush(rgb(NO XIUM_DARK.background.0, NOXIUM_DARK.background.1, NOXIUM_DARK.background.2)) };
-            let mut rect = ps.rcPaint;
-            unsafe { FillRect(hdc, &rect, bg); }
-            let title = wide("NOXIUM");
-            unsafe { SetBkMode(hdc, TRANSPARENT); SetTextColor(hdc, rgb(245,245,248)); TextOutW(hdc, 56, 52, title.as_ptr(), (title.len()-1) as i32); EndPaint(hwnd, &ps); }
+            unsafe { paint_dashboard(hwnd) };
             0
         }
-        WM_DESTROY => { unsafe { PostQuitMessage(0); } 0 }
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
 }
 
-fn wide(value: &str) -> Vec<u16> { OsString::from(value).encode_wide().chain(Some(0)).collect() }
-fn rgb(r: u8, g: u8, b: u8) -> u32 { (r as u32) | ((g as u32) << 8) | ((b as u32) << 16) }
+unsafe fn paint_dashboard(hwnd: HWND) {
+    let mut paint: PAINTSTRUCT = unsafe { mem::zeroed() };
+    let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
+    if hdc.is_null() {
+        return;
+    }
+
+    let mut client: RECT = unsafe { mem::zeroed() };
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let width = client.right - client.left;
+    let height = client.bottom - client.top;
+
+    fill_rect(
+        hdc,
+        &client,
+        color(
+            NOXIUM_DARK.background.0,
+            NOXIUM_DARK.background.1,
+            NOXIUM_DARK.background.2,
+        ),
+    );
+
+    let sidebar = RECT { left: 0, top: 0, right: 224, bottom: height };
+    fill_rect(hdc, &sidebar, color(12, 12, 16));
+    draw_text(hdc, 30, 30, "NOXIUM", 24, FW_BOLD, color(245, 245, 248));
+    draw_text(hdc, 31, 62, "DESKTOP / CONTROL", 9, FW_BOLD, color(255, 20, 94));
+
+    draw_nav_item(hdc, 18, 116, "Overview", true);
+    draw_nav_item(hdc, 18, 164, "Gaming", false);
+    draw_nav_item(hdc, 18, 212, "Companion", false);
+    draw_nav_item(hdc, 18, 260, "Integrations", false);
+    draw_nav_item(hdc, 18, 308, "Preferences", false);
+
+    draw_text(hdc, 30, height - 68, "NOXIUM / EARLY ACCESS", 9, FW_BOLD, color(111, 111, 126));
+    draw_text(hdc, 30, height - 48, "BUILD 0.1.0", 9, FW_NORMAL, color(91, 91, 106));
+
+    let content_left = 264;
+    let content_right = width - 40;
+    draw_text(hdc, content_left, 38, "YOUR DESKTOP, REIMAGINED.", 10, FW_BOLD, color(255, 20, 94));
+    draw_text(hdc, content_left, 62, "Everything in its place.", 30, FW_BOLD, color(245, 245, 248));
+    draw_text(hdc, content_left, 108, "A calmer workspace. A sharper gaming setup.", 12, FW_NORMAL, color(145, 145, 158));
+
+    let hero = RECT { left: content_left, top: 158, right: content_right, bottom: 330 };
+    round_panel(hdc, &hero, color(19, 19, 26), color(42, 35, 46));
+    draw_text(hdc, content_left + 26, 184, "THE CONTROL CENTRE", 9, FW_BOLD, color(255, 20, 94));
+    draw_text(hdc, content_left + 26, 218, "One place. Your entire flow.", 23, FW_BOLD, color(245, 245, 248));
+    draw_text(hdc, content_left + 26, 258, "Gaming, communication, music and focus — without the noise.", 11, FW_NORMAL, color(158, 158, 171));
+
+    let gap = 18;
+    let available = (content_right - content_left - gap).max(300);
+    let left_width = available * 56 / 100;
+    let gaming = RECT {
+        left: content_left,
+        top: 350,
+        right: content_left + left_width,
+        bottom: 570,
+    };
+    let companion = RECT {
+        left: gaming.right + gap,
+        top: 350,
+        right: content_right,
+        bottom: 570,
+    };
+    round_panel(hdc, &gaming, color(17, 17, 23), color(42, 35, 46));
+    round_panel(hdc, &companion, color(17, 17, 23), color(42, 35, 46));
+
+    draw_text(hdc, gaming.left + 22, gaming.top + 22, "01 / GAME MODE", 9, FW_BOLD, color(255, 20, 94));
+    draw_text(hdc, gaming.left + 22, gaming.top + 58, "Ready when you are.", 19, FW_BOLD, color(245, 245, 248));
+    draw_text(hdc, gaming.left + 22, gaming.top + 96, "Profiles that quiet Noxium while you play.", 10, FW_NORMAL, color(145, 145, 158));
+    draw_text(hdc, gaming.left + 22, gaming.top + 148, "STATUS", 8, FW_BOLD, color(111, 111, 126));
+    draw_text(hdc, gaming.left + 22, gaming.top + 168, "INACTIVE  /  NO SYSTEM CHANGES", 9, FW_BOLD, color(190, 190, 201));
+
+    draw_text(hdc, companion.left + 22, companion.top + 22, "02 / AI COMPANION", 9, FW_BOLD, color(255, 20, 94));
+    draw_text(hdc, companion.left + 22, companion.top + 58, "A little more intelligence.", 17, FW_BOLD, color(245, 245, 248));
+    draw_text(hdc, companion.left + 22, companion.top + 96, "Bring your own Gemini API key.", 10, FW_NORMAL, color(145, 145, 158));
+    draw_text(hdc, companion.left + 22, companion.top + 148, "PRIVATE BY DESIGN", 8, FW_BOLD, color(111, 111, 126));
+    draw_text(hdc, companion.left + 22, companion.top + 168, "KEYS STORED LOCALLY", 9, FW_BOLD, color(190, 190, 201));
+
+    let footer = height - 70;
+    draw_text(hdc, content_left, footer, "BUILT FOR THE SPACE BETWEEN WORK AND PLAY.", 9, FW_BOLD, color(111, 111, 126));
+
+    unsafe { EndPaint(hwnd, &paint) };
+}
+
+fn draw_nav_item(hdc: windows_sys::Win32::Graphics::Gdi::HDC, x: i32, y: i32, label: &str, active: bool) {
+    let rect = RECT { left: x, top: y, right: x + 188, bottom: y + 38 };
+    if active {
+        round_panel(hdc, &rect, color(34, 19, 29), color(72, 29, 47));
+        fill_rect(
+            hdc,
+            &RECT { left: x, top: y + 9, right: x + 3, bottom: y + 29 },
+            color(255, 20, 94),
+        );
+    }
+    draw_text(
+        hdc,
+        x + 16,
+        y + 11,
+        label,
+        11,
+        if active { FW_BOLD } else { FW_NORMAL },
+        if active { color(255, 224, 234) } else { color(145, 145, 158) },
+    );
+}
+
+fn draw_text(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    x: i32,
+    y: i32,
+    value: &str,
+    size: i32,
+    weight: u32,
+    foreground: u32,
+) {
+    let face = wide("Segoe UI");
+    let font = unsafe {
+        CreateFontW(
+            -size,
+            0,
+            0,
+            0,
+            weight as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE,
+            face.as_ptr(),
+        )
+    };
+    if font.is_null() {
+        return;
+    }
+
+    unsafe {
+        let old_font = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, foreground);
+        let text = wide(value);
+        TextOutW(hdc, x, y, text.as_ptr(), (text.len() - 1) as i32);
+        SelectObject(hdc, old_font);
+        DeleteObject(font);
+    }
+}
+
+fn fill_rect(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: &RECT,
+    fill: u32,
+) {
+    let brush = unsafe { CreateSolidBrush(fill) };
+    if !brush.is_null() {
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::FillRect(hdc, rect, brush);
+            DeleteObject(brush);
+        }
+    }
+}
+
+fn round_panel(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: &RECT,
+    fill: u32,
+    stroke: u32,
+) {
+    let brush = unsafe { CreateSolidBrush(fill) };
+    let pen = unsafe { CreatePen(PS_SOLID, 1, stroke) };
+    if brush.is_null() || pen.is_null() {
+        if !brush.is_null() { unsafe { DeleteObject(brush) }; }
+        if !pen.is_null() { unsafe { DeleteObject(pen) }; }
+        return;
+    }
+
+    unsafe {
+        let old_brush = SelectObject(hdc, brush);
+        let old_pen = SelectObject(hdc, pen);
+        RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 14, 14);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        DeleteObject(brush);
+        DeleteObject(pen);
+    }
+}
+
+fn wide(value: &str) -> Vec<u16> {
+    OsStr::new(value).encode_wide().chain(Some(0)).collect()
+}
+
+fn color(red: u8, green: u8, blue: u8) -> u32 {
+    (red as u32) | ((green as u32) << 8) | ((blue as u32) << 16)
+}

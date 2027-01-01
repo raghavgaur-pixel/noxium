@@ -2,7 +2,7 @@
 
 **Your desktop. Your flow. No wasted frames.**
 
-Noxium is a Rust-first Windows desktop companion and control centre focused on a beautiful native experience, low idle overhead, gaming-aware system controls, communications, productivity, and an opt-in Gemini companion.
+Noxium is a Rust-first Windows desktop companion and control centre. It is being built around a native, low-overhead shell, gaming-aware controls, communication and productivity surfaces, and an opt-in Gemini companion.
 
 > Early development. This repository is a foundation, not a finished application. Performance targets are design goals until measured on real hardware.
 
@@ -10,19 +10,19 @@ Noxium is a Rust-first Windows desktop companion and control centre focused on a
 
 - Native Windows application; no Electron runtime.
 - Idle-first architecture: event-driven work, bounded polling, and opt-in background features.
-- Gaming profiles must be transparent, reversible, and conservative. No process injection, anti-cheat interference, or opaque “optimizer” tricks.
+- Gaming profiles are transparent, reversible, and conservative. No process injection, anti-cheat interference, or opaque optimizer tricks.
 - Secrets never belong in source control or plaintext config. Gemini credentials use Windows Credential Manager.
 - Integrations are permission-scoped and explain what data they access.
 
 ## Workspace
 
-- `noxium-core`: configuration, theme tokens, gaming profile model, and secret storage adapter.
-- `noxium-shell`: Windows application shell.
-- `docs/`: architecture, product roadmap, performance contract, and privacy model.
+- `noxium-core`: versioned configuration, theme tokens, gaming profile model, and secret storage adapter.
+- `noxium-shell`: native Win32 application shell with an early dark dashboard.
+- `docs/`: architecture, roadmap, performance contract, and privacy model.
 
-## Build
+## Build on Windows
 
-Requires the Rust toolchain pinned in `rust-toolchain.toml` and a Windows development environment with the MSVC C++ build tools and Windows SDK.
+Requires stable Rust, MSVC C++ build tools, and the Windows SDK.
 
 ```powershell
 cargo fmt --all -- --check
@@ -31,19 +31,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p noxium-shell
 ```
 
-The shell is Windows-only. Core logic is designed to remain testable independently where possible.
-
-## Product roadmap
+## Roadmap
 
 1. Native application shell, configuration, theme foundation, and safe gaming profile model.
-2. Custom visual layer (Direct2D/DirectWrite/DirectComposition), command palette, and desktop surfaces.
-3. Windows media session and audio-session controls; Discord presence/status integration via supported APIs.
+2. Direct2D/DirectWrite/DirectComposition renderer, command palette, and desktop surfaces.
+3. Windows media session and audio-session controls; Discord integration through supported APIs.
 4. Productivity surfaces: quick notes, reminders, search, focus sessions, and app launching.
 5. Gemini companion with user-provided API key, model selection, streaming, explicit context controls, and local secret storage.
-6. Gaming mode: reversible power/display/notification preferences, per-game profiles, and transparent performance telemetry.
+6. Gaming mode: reversible system preferences, per-game profiles, and transparent performance telemetry.
 
-See `docs/PRODUCT_ROADMAP.md` and `docs/PERFORMANCE_CONTRACT.md`.
+See [the product roadmap](docs/PRODUCT_ROADMAP.md), [performance contract](docs/PERFORMANCE_CONTRACT.md), and [security model](docs/SECURITY_AND_PRIVACY.md).
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).
