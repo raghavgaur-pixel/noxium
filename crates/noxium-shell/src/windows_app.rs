@@ -25,9 +25,10 @@ use windows_sys::Win32::{
         RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
     },
     System::LibraryLoader::GetModuleHandleW,
+    UI::Input::KeyboardAndMouse::EnableWindow,
     UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-        EnableWindow, GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
+        GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
         IDC_ARROW, LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
         SW_SHOW, SetWindowTextW, ShowWindow, TranslateMessage, WM_COMMAND, WM_CREATE, WM_DESTROY,
         WM_ERASEBKGND, WM_LBUTTONUP, WM_PAINT, WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD,
