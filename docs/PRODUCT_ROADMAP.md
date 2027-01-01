@@ -7,6 +7,8 @@
 - [x] Theme token foundation
 - [x] Conservative reversible gaming profile model
 - [x] Windows Credential Manager secret-store adapter
+- [x] Async Gemini Developer API client using stateless Interactions API
+- [x] Bounded client-managed conversation context
 - [x] CI workflow
 - [ ] Compile and test on Windows CI; fix SDK/API mismatches
 
@@ -36,7 +38,7 @@
 
 ## Phase 4 — AI companion
 
-- [ ] Gemini API key onboarding and key validation
+- [ ] Gemini API key onboarding and live key validation through the client
 - [ ] Model selector and streaming responses
 - [ ] Explicit context toggles (foreground app, selected text, user-provided files)
 - [ ] Local conversation history controls and clear/delete actions
