@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/noxium-core",
     "crates/noxium-shell",
+    "crates/noxium-companion",
 ]
 
 [workspace.package]
@@ -16,6 +17,8 @@ authors = ["Noxium contributors"]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "rustls", "stream"] }
+zeroize = "1.9.2"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
