@@ -1,8 +1,16 @@
 //! Lightweight Win32 bootstrap UI. The production renderer will move to Direct2D/DirectWrite.
 
-use std::{ffi::OsStr, mem, os::windows::ffi::OsStrExt, ptr};
+use std::{
+    ffi::OsStr,
+    io,
+    mem,
+    os::windows::ffi::OsStrExt,
+    path::PathBuf,
+    ptr,
+    sync::{Mutex, OnceLock},
+};
 
-use noxium_core::theme::NOXIUM_DARK;
+use noxium_core::{config::AppConfig, theme::NOXIUM_DARK};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
@@ -14,16 +22,22 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-        GetClientRect, GetMessageW, IDC_ARROW, LoadCursorW, MSG, PostQuitMessage, RegisterClassW,
-        SW_SHOW, ShowWindow, TranslateMessage, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WNDCLASSW,
-        WS_OVERLAPPEDWINDOW,
+        GetClientRect, GetMessageW, IDC_ARROW, InvalidateRect, LoadCursorW, MSG, PostQuitMessage,
+        RegisterClassW, SW_SHOW, ShowWindow, TranslateMessage, WM_DESTROY, WM_ERASEBKGND,
+        WM_LBUTTONUP, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
     },
 };
 
 const CLASS_NAME: &str = "NoxiumNativeWindow";
 const WINDOW_TITLE: &str = "Noxium";
+const GAME_BUTTON: (i32, i32, i32, i32) = (286, 496, 488, 538);
+
+static APP_CONFIG: OnceLock<Mutex<AppConfig>> = OnceLock::new();
+static CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
+static STATUS: OnceLock<Mutex<String>> = OnceLock::new();
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    initialize_config()?;
     unsafe {
         let instance = GetModuleHandleW(ptr::null());
         if instance.is_null() {
@@ -98,11 +112,97 @@ unsafe extern "system" fn window_proc(
             unsafe { paint_dashboard(hwnd) };
             0
         }
+        WM_LBUTTONUP => {
+            let packed = lparam as u32;
+            let x = (packed & 0xFFFF) as u16 as i16 as i32;
+            let y = ((packed >> 16) & 0xFFFF) as u16 as i16 as i32;
+            if point_in_game_button(x, y) {
+                toggle_game_mode();
+                unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                0
+            } else {
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            }
+        }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+
+fn initialize_config() -> Result<(), Box<dyn std::error::Error>> {
+    let app_data = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is unavailable"))?;
+    let path = app_data.join("Noxium").join("config.json");
+    let config = AppConfig::load(&path)?;
+    if !path.exists() {
+        config.save_atomic(&path)?;
+    }
+
+    CONFIG_PATH
+        .set(path)
+        .map_err(|_| io::Error::other("configuration path was initialized more than once"))?;
+    APP_CONFIG
+        .set(Mutex::new(config))
+        .map_err(|_| io::Error::other("application configuration was initialized more than once"))?;
+    STATUS
+        .set(Mutex::new("READY / LOCAL CONFIGURATION".to_owned()))
+        .map_err(|_| io::Error::other("application status was initialized more than once"))?;
+
+    Ok(())
+}
+
+fn point_in_game_button(x: i32, y: i32) -> bool {
+    x >= GAME_BUTTON.0 && x <= GAME_BUTTON.2 && y >= GAME_BUTTON.1 && y <= GAME_BUTTON.3
+}
+
+fn game_mode_enabled() -> bool {
+    APP_CONFIG
+        .get()
+        .and_then(|config| config.lock().ok().map(|config| config.gaming.enabled))
+        .unwrap_or(false)
+}
+
+fn toggle_game_mode() {
+    let Some(config_lock) = APP_CONFIG.get() else {
+        set_status("ERROR / CONFIGURATION NOT READY");
+        return;
+    };
+    let Some(path) = CONFIG_PATH.get() else {
+        set_status("ERROR / CONFIGURATION PATH NOT READY");
+        return;
+    };
+
+    let Ok(mut config) = config_lock.lock() else {
+        set_status("ERROR / CONFIGURATION LOCK UNAVAILABLE");
+        return;
+    };
+
+    let previous = config.gaming.enabled;
+    config.gaming.enabled = !previous;
+
+    match config.save_atomic(path) {
+        Ok(()) => set_status(if config.gaming.enabled {
+            "GAME PROFILE ENABLED / SAVED LOCALLY"
+        } else {
+            "GAME PROFILE DISABLED / SAVED LOCALLY"
+        }),
+        Err(error) => {
+            config.gaming.enabled = previous;
+            set_status(&format!("SAVE FAILED / {error}"));
+        }
+    }
+}
+
+fn set_status(message: &str) {
+    if let Some(status) = STATUS.get() {
+        if let Ok(mut current) = status.lock() {
+            *current = message.to_owned();
+        }
     }
 }
 
@@ -210,15 +310,40 @@ unsafe fn paint_dashboard(hwnd: HWND) {
         FW_NORMAL,
         color(145, 145, 158),
     );
-    draw_text(hdc, gaming.left + 22, gaming.top + 148, "STATUS", 8, FW_BOLD, color(111, 111, 126));
+    let game_enabled = game_mode_enabled();
+    let game_button = RECT {
+        left: gaming.left + 22,
+        top: gaming.top + 146,
+        right: gaming.left + 224,
+        bottom: gaming.top + 188,
+    };
+    round_panel(
+        hdc,
+        &game_button,
+        if game_enabled { color(255, 20, 94) } else { color(34, 19, 29) },
+        if game_enabled { color(255, 20, 94) } else { color(94, 36, 60) },
+    );
+    draw_text(
+        hdc,
+        game_button.left + 18,
+        game_button.top + 13,
+        if game_enabled { "DISABLE GAME MODE" } else { "ENABLE GAME MODE" },
+        10,
+        FW_BOLD,
+        color(255, 245, 248),
+    );
     draw_text(
         hdc,
         gaming.left + 22,
-        gaming.top + 168,
-        "INACTIVE  /  NO SYSTEM CHANGES",
-        9,
+        gaming.top + 198,
+        if game_enabled {
+            "PROFILE SAVED / NO OS SETTINGS CHANGED"
+        } else {
+            "APP-LEVEL PROFILE / OS TUNING NOT CONNECTED"
+        },
+        8,
         FW_BOLD,
-        color(190, 190, 201),
+        color(145, 145, 158),
     );
 
     draw_text(
