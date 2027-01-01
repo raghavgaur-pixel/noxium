@@ -45,7 +45,7 @@ impl Default for AppConfig {
                 suppress_notifications: false,
                 pause_nonessential_surfaces: true,
             },
-            companion: CompanionPreferences { enabled: false, model: "gemini-3.8-flash".into() },
+            companion: CompanionPreferences { enabled: false, model: "gemini-helium".into() },
         }
     }
 }

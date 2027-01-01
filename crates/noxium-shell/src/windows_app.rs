@@ -2,8 +2,7 @@
 
 use std::{
     ffi::OsStr,
-    io,
-    mem,
+    io, mem,
     os::windows::ffi::OsStrExt,
     path::PathBuf,
     ptr,
@@ -132,7 +131,6 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-
 fn initialize_config() -> Result<(), Box<dyn std::error::Error>> {
     let app_data = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -146,9 +144,9 @@ fn initialize_config() -> Result<(), Box<dyn std::error::Error>> {
     CONFIG_PATH
         .set(path)
         .map_err(|_| io::Error::other("configuration path was initialized more than once"))?;
-    APP_CONFIG
-        .set(Mutex::new(config))
-        .map_err(|_| io::Error::other("application configuration was initialized more than once"))?;
+    APP_CONFIG.set(Mutex::new(config)).map_err(|_| {
+        io::Error::other("application configuration was initialized more than once")
+    })?;
     STATUS
         .set(Mutex::new("READY / LOCAL CONFIGURATION".to_owned()))
         .map_err(|_| io::Error::other("application status was initialized more than once"))?;
@@ -204,6 +202,13 @@ fn set_status(message: &str) {
             *current = message.to_owned();
         }
     }
+}
+
+fn current_status() -> String {
+    STATUS
+        .get()
+        .and_then(|status| status.lock().ok().map(|message| message.clone()))
+        .unwrap_or_else(|| "STATUS UNAVAILABLE".to_owned())
 }
 
 unsafe fn paint_dashboard(hwnd: HWND) {
@@ -401,6 +406,15 @@ unsafe fn paint_dashboard(hwnd: HWND) {
         9,
         FW_BOLD,
         color(111, 111, 126),
+    );
+    draw_text(
+        hdc,
+        content_left,
+        footer + 20,
+        &current_status(),
+        8,
+        FW_NORMAL,
+        color(145, 145, 158),
     );
 
     unsafe { EndPaint(hwnd, &paint) };
