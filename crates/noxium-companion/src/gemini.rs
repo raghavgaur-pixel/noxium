@@ -6,9 +6,9 @@
 use std::{fmt, time::Duration};
 
 use reqwest::{
+    Client as HttpClient,
     header::{CONTENT_TYPE, HeaderValue},
     redirect::Policy,
-    Client as HttpClient,
 };
 use serde_json::{Value, json};
 use thiserror::Error;
