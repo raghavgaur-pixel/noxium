@@ -196,7 +196,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_TIMER => {
-            handle_noxy_timer(hwnd, wparam as usize);
+            handle_noxy_timer(hwnd, wparam);
             0
         }
         WM_COMMAND => {
@@ -263,14 +263,14 @@ unsafe extern "system" fn window_proc(
             let packed = lparam as u32;
             let x = (packed & 0xFFFF) as u16 as i16 as i32;
             let y = ((packed >> 16) & 0xFFFF) as u16 as i16 as i32;
-            if x >= 18 && x <= 206 && y >= 212 && y <= 250 {
+            if (18..=206).contains(&x) && (212..=250).contains(&y) {
                 COMPANION_VIEW.store(true, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
                 0
-            } else if x >= 18 && x <= 206 && y >= 116 && y <= 154 {
+            } else if (18..=206).contains(&x) && (116..=154).contains(&y) {
                 COMPANION_VIEW.store(false, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
@@ -406,7 +406,7 @@ unsafe fn create_companion_controls(
             ptr::null(),
         );
     }
-    layout_companion_controls(hwnd);
+    unsafe { layout_companion_controls(hwnd) };
 }
 
 unsafe fn show_child(hwnd: HWND, id: u16, visible: bool) {
@@ -856,11 +856,10 @@ fn set_noxy_mood(hwnd: HWND, mood: NoxyMood) {
 fn update_noxy_gaze(hwnd: HWND, x: i32, y: i32) {
     if let Some(eyes) = NOXY_EYES.get()
         && let Ok(mut eyes) = eyes.lock()
+        && !matches!(eyes.mood, NoxyMood::Thinking)
     {
-        if !matches!(eyes.mood, NoxyMood::Thinking) {
-            eyes.target_x = ((x - 944) / 24).clamp(-12, 12);
-            eyes.target_y = ((y - 235) / 24).clamp(-7, 7);
-        }
+        eyes.target_x = ((x - 944) / 24).clamp(-12, 12);
+        eyes.target_y = ((y - 235) / 24).clamp(-7, 7);
     }
     unsafe { SetTimer(hwnd, TIMER_EYE_ANIMATION, 32, None) };
 }
