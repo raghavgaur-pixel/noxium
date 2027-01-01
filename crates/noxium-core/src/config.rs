@@ -50,6 +50,11 @@ impl Default for AppConfig {
     }
 }
 
+#[derive(Deserialize)]
+struct ConfigVersion {
+    version: u32,
+}
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("configuration I/O failed: {0}")]
@@ -66,12 +71,13 @@ impl AppConfig {
             return Ok(Self::default());
         }
 
-        let config: Self = serde_json::from_slice(&fs::read(path)?)?;
-        if config.version != CONFIG_VERSION {
-            return Err(ConfigError::UnsupportedVersion(config.version));
+        let bytes = fs::read(path)?;
+        let header: ConfigVersion = serde_json::from_slice(&bytes)?;
+        if header.version != CONFIG_VERSION {
+            return Err(ConfigError::UnsupportedVersion(header.version));
         }
 
-        Ok(config)
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     /// Persist through a unique sibling temporary file, then atomically replace the target.
