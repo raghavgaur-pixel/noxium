@@ -7,8 +7,8 @@ use std::{
     path::PathBuf,
     ptr,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
 };
@@ -23,9 +23,10 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen,
-        CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DeleteObject, Ellipse, EndPaint, FF_DONTCARE,
-        FW_BOLD, FW_NORMAL, FillRect, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-        LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+        CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DeleteObject, Ellipse, EndPaint,
+        FF_DONTCARE, FW_BOLD, FW_NORMAL, FillRect, InvalidateRect, LineTo, MoveToEx,
+        OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode,
+        SetTextColor, TRANSPARENT, TextOutW,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::Input::KeyboardAndMouse::EnableWindow,
@@ -33,10 +34,9 @@ use windows_sys::Win32::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
         GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW,
         KillTimer, LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
-        SetTimer, SetWindowTextW, ShowWindow, SW_HIDE, SW_SHOW, TranslateMessage, WM_COMMAND,
-        WM_CREATE, WM_DESTROY,
-        WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW,
-        WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+        SW_HIDE, SW_SHOW, SetTimer, SetWindowTextW, ShowWindow, TranslateMessage, WM_COMMAND,
+        WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SIZE,
+        WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
     },
 };
 use zeroize::Zeroizing;
@@ -256,39 +256,102 @@ unsafe fn create_companion_controls(
 
     unsafe {
         CreateWindowExW(
-            0, edit_class.as_ptr(), empty.as_ptr(),
+            0,
+            edit_class.as_ptr(),
+            empty.as_ptr(),
             WS_CHILD | WS_BORDER | WS_TABSTOP | 0x20 | 0x80,
-            0, 0, 10, 10, hwnd, GEMINI_KEY_EDIT_ID as usize as _, instance, ptr::null(),
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            GEMINI_KEY_EDIT_ID as usize as _,
+            instance,
+            ptr::null(),
         );
         CreateWindowExW(
-            0, button_class.as_ptr(), wide("VALIDATE & SAVE").as_ptr(),
+            0,
+            button_class.as_ptr(),
+            wide("VALIDATE & SAVE").as_ptr(),
             WS_CHILD | WS_TABSTOP,
-            0, 0, 10, 10, hwnd, GEMINI_VALIDATE_BUTTON_ID as usize as _, instance, ptr::null(),
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            GEMINI_VALIDATE_BUTTON_ID as usize as _,
+            instance,
+            ptr::null(),
         );
         CreateWindowExW(
-            0, button_class.as_ptr(), wide("REMOVE KEY").as_ptr(),
+            0,
+            button_class.as_ptr(),
+            wide("REMOVE KEY").as_ptr(),
             WS_CHILD | WS_TABSTOP,
-            0, 0, 10, 10, hwnd, GEMINI_REMOVE_BUTTON_ID as usize as _, instance, ptr::null(),
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            GEMINI_REMOVE_BUTTON_ID as usize as _,
+            instance,
+            ptr::null(),
         );
         CreateWindowExW(
-            0, edit_class.as_ptr(), empty.as_ptr(),
+            0,
+            edit_class.as_ptr(),
+            empty.as_ptr(),
             WS_CHILD | WS_BORDER | 0x0004 | 0x0040 | 0x0800 | 0x00200000,
-            0, 0, 10, 10, hwnd, CHAT_HISTORY_ID as usize as _, instance, ptr::null(),
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            CHAT_HISTORY_ID as usize as _,
+            instance,
+            ptr::null(),
         );
         CreateWindowExW(
-            0, edit_class.as_ptr(), empty.as_ptr(),
+            0,
+            edit_class.as_ptr(),
+            empty.as_ptr(),
             WS_CHILD | WS_BORDER | WS_TABSTOP | 0x0080,
-            0, 0, 10, 10, hwnd, CHAT_INPUT_ID as usize as _, instance, ptr::null(),
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            CHAT_INPUT_ID as usize as _,
+            instance,
+            ptr::null(),
         );
         CreateWindowExW(
-            0, button_class.as_ptr(), wide("SEND").as_ptr(),
+            0,
+            button_class.as_ptr(),
+            wide("SEND").as_ptr(),
             WS_CHILD | WS_TABSTOP,
-            0, 0, 10, 10, hwnd, CHAT_SEND_ID as usize as _, instance, ptr::null(),
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            CHAT_SEND_ID as usize as _,
+            instance,
+            ptr::null(),
         );
         CreateWindowExW(
-            0, button_class.as_ptr(), wide("CLEAR").as_ptr(),
+            0,
+            button_class.as_ptr(),
+            wide("CLEAR").as_ptr(),
             WS_CHILD | WS_TABSTOP,
-            0, 0, 10, 10, hwnd, CHAT_CLEAR_ID as usize as _, instance, ptr::null(),
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            CHAT_CLEAR_ID as usize as _,
+            instance,
+            ptr::null(),
         );
     }
     layout_companion_controls(hwnd);
@@ -322,7 +385,14 @@ unsafe fn layout_companion_controls(hwnd: HWND) {
     for id in ids {
         let visible = companion_view
             && if connected {
-                matches!(id, GEMINI_REMOVE_BUTTON_ID | CHAT_HISTORY_ID | CHAT_INPUT_ID | CHAT_SEND_ID | CHAT_CLEAR_ID)
+                matches!(
+                    id,
+                    GEMINI_REMOVE_BUTTON_ID
+                        | CHAT_HISTORY_ID
+                        | CHAT_INPUT_ID
+                        | CHAT_SEND_ID
+                        | CHAT_CLEAR_ID
+                )
             } else {
                 matches!(id, GEMINI_KEY_EDIT_ID | GEMINI_VALIDATE_BUTTON_ID)
             };
@@ -340,10 +410,14 @@ unsafe fn layout_companion_controls(hwnd: HWND) {
         let clear = unsafe { GetDlgItem(hwnd, CHAT_CLEAR_ID as i32) };
         let remove = unsafe { GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32) };
         if !log.is_null() {
-            unsafe { MoveWindow(log, content_left + 28, 452, content_right - content_left - 56, 220, 1) };
+            unsafe {
+                MoveWindow(log, content_left + 28, 452, content_right - content_left - 56, 220, 1)
+            };
         }
         if !input.is_null() {
-            unsafe { MoveWindow(input, content_left + 28, 688, content_right - content_left - 210, 38, 1) };
+            unsafe {
+                MoveWindow(input, content_left + 28, 688, content_right - content_left - 210, 38, 1)
+            };
         }
         if !send.is_null() {
             unsafe { MoveWindow(send, content_right - 164, 688, 92, 38, 1) };
@@ -570,15 +644,14 @@ fn connect_and_talk_to_noxy(prompt: &str) -> Result<String, NoxyFailure> {
         );
     }
     let session = session.as_mut().ok_or(NoxyFailure::Connection)?;
-    runtime
-        .block_on(client.send(session, prompt))
-        .map(|reply| reply.text)
-        .map_err(|error| match error {
+    runtime.block_on(client.send(session, prompt)).map(|reply| reply.text).map_err(|error| {
+        match error {
             GeminiError::Provider { status: 401, .. }
             | GeminiError::InvalidApiKey
             | GeminiError::MissingApiKey => NoxyFailure::InvalidKey,
             _ => NoxyFailure::Connection,
-        })
+        }
+    })
 }
 
 fn send_noxy_message(hwnd: HWND) {
@@ -660,7 +733,9 @@ fn send_noxy_message(hwnd: HWND) {
 
     if worker.is_err() {
         NOXY_BUSY.store(false, Ordering::Relaxed);
-        finish_pending_message("I couldn't start my connection just now. Try me again in a moment.");
+        finish_pending_message(
+            "I couldn't start my connection just now. Try me again in a moment.",
+        );
         unsafe {
             EnableWindow(GetDlgItem(hwnd, CHAT_SEND_ID as i32), 1);
             refresh_chat_control(hwnd);
@@ -858,10 +933,7 @@ unsafe fn draw_noxy_eye(
     }
 }
 
-unsafe fn draw_noxy_face(
-    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
-    eyes: NoxyEyes,
-) {
+unsafe fn draw_noxy_face(hdc: windows_sys::Win32::Graphics::Gdi::HDC, eyes: NoxyEyes) {
     let panel = RECT { left: 780, top: 145, right: 1110, bottom: 355 };
     round_panel(hdc, &panel, color(14, 13, 19), color(83, 33, 58));
 
@@ -883,7 +955,12 @@ unsafe fn draw_noxy_face(
     unsafe {
         MoveToEx(hdc, 850, 185, ptr::null_mut());
         LineTo(hdc, 920, if eyes.mood == NoxyMood::Concerned { 177 } else { 181 });
-        MoveToEx(hdc, 970, if eyes.mood == NoxyMood::Concerned { 177 } else { 181 }, ptr::null_mut());
+        MoveToEx(
+            hdc,
+            970,
+            if eyes.mood == NoxyMood::Concerned { 177 } else { 181 },
+            ptr::null_mut(),
+        );
         LineTo(hdc, 1040, 185);
         SelectObject(hdc, old_brow);
         DeleteObject(brow);
@@ -929,16 +1006,41 @@ unsafe fn paint_noxy_dashboard(hwnd: HWND) {
 
     draw_text(hdc, 264, 40, "YOUR LITTLE CORNER OF THE DESKTOP.", 10, FW_BOLD, color(255, 20, 94));
     draw_text(hdc, 264, 67, "Meet Noxy.", 32, FW_BOLD, color(245, 245, 248));
-    draw_text(hdc, 264, 111, "No agenda. No productivity lecture. Just a conversation.", 12, FW_NORMAL, color(154, 150, 164));
+    draw_text(
+        hdc,
+        264,
+        111,
+        "No agenda. No productivity lecture. Just a conversation.",
+        12,
+        FW_NORMAL,
+        color(154, 150, 164),
+    );
 
     let hero = RECT { left: 264, top: 140, right, bottom: 365 };
     round_panel(hdc, &hero, color(18, 17, 24), color(48, 35, 51));
     draw_text(hdc, 300, 190, "A FRIENDLY FACE, ALWAYS AROUND.", 10, FW_BOLD, color(255, 20, 94));
     draw_text(hdc, 300, 226, "Talk about anything.", 25, FW_BOLD, color(245, 245, 248));
-    draw_text(hdc, 300, 266, "The serious stuff, the silly stuff, or absolutely nothing in particular.", 11, FW_NORMAL, color(158, 154, 168));
-    draw_text(hdc, 300, 292, "Noxy is here to listen, react, wonder, and chat.", 11, FW_NORMAL, color(158, 154, 168));
+    draw_text(
+        hdc,
+        300,
+        266,
+        "The serious stuff, the silly stuff, or absolutely nothing in particular.",
+        11,
+        FW_NORMAL,
+        color(158, 154, 168),
+    );
+    draw_text(
+        hdc,
+        300,
+        292,
+        "Noxy is here to listen, react, wonder, and chat.",
+        11,
+        FW_NORMAL,
+        color(158, 154, 168),
+    );
 
-    let eyes = NOXY_EYES.get().and_then(|state| state.lock().ok().map(|state| *state)).unwrap_or_default();
+    let eyes =
+        NOXY_EYES.get().and_then(|state| state.lock().ok().map(|state| *state)).unwrap_or_default();
     unsafe { draw_noxy_face(hdc, eyes) };
 
     let chat_panel = RECT { left: 264, top: 388, right, bottom: height - 38 };
@@ -958,17 +1060,17 @@ unsafe fn paint_noxy_dashboard(hwnd: HWND) {
         color(145, 145, 158),
     );
     if !COMPANION_READY.load(Ordering::Relaxed) {
-        draw_text(hdc, 292, 610, "YOUR KEY STAYS ON THIS DEVICE IN WINDOWS CREDENTIAL MANAGER.", 8, FW_BOLD, color(121, 115, 133));
+        draw_text(
+            hdc,
+            292,
+            610,
+            "YOUR KEY STAYS ON THIS DEVICE IN WINDOWS CREDENTIAL MANAGER.",
+            8,
+            FW_BOLD,
+            color(121, 115, 133),
+        );
     }
-    draw_text(
-        hdc,
-        292,
-        height - 18,
-        &current_status(),
-        8,
-        FW_NORMAL,
-        color(114, 110, 126),
-    );
+    draw_text(hdc, 292, height - 18, &current_status(), 8, FW_NORMAL, color(114, 110, 126));
 
     unsafe { EndPaint(hwnd, &paint) };
 }

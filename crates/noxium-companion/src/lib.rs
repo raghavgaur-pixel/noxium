@@ -2,4 +2,6 @@
 
 pub mod gemini;
 
-pub use gemini::{AssistantReply, GeminiClient, GeminiError, GeminiSession, NOXY_SYSTEM_INSTRUCTION};
+pub use gemini::{
+    AssistantReply, GeminiClient, GeminiError, GeminiSession, NOXY_SYSTEM_INSTRUCTION,
+};
