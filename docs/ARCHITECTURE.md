@@ -6,11 +6,17 @@ Noxium is a native Windows process with a small core library and explicit platfo
 
 ## Layers
 
-- **Shell:** window lifecycle, tray, shortcuts, foreground-app awareness, and surface host.
+- **Shell:** window lifecycle, system-tray residency, global shortcuts, sign-in startup, foreground-app awareness, and surface host.
 - **Renderer:** Direct2D/DirectWrite/DirectComposition; the renderer must not own business logic.
 - **Core:** versioned preferences, theme tokens, profile state, command routing, and capability policies.
 - **Integrations:** Windows media sessions, audio sessions, notifications, and Discord-supported APIs.
 - **Companion:** isolated provider client; Gemini Developer API is the first provider. Requests are asynchronous and cancellable, and run outside the Win32 UI thread. Each conversation owns a bounded local history.
+
+## Windows shell lifecycle
+
+The main window can be hidden without terminating the process. A system-tray icon provides Open and Exit commands, and Ctrl+Shift+Space toggles visibility globally. The tray icon is re-added after Explorer's TaskbarCreated broadcast. The hotkey and tray icon are removed during orderly shutdown.
+
+Launch-on-sign-in is opt-in and stored in the versioned user configuration. When enabled, Noxium writes only its own value under the current user's Run key. The registered command starts the app with --background so it initializes to the tray instead of unexpectedly covering the desktop. Turning the preference off removes only the Noxium value.
 
 ## Background-work rules
 

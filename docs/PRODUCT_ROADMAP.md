@@ -14,7 +14,7 @@
 
 ## Phase 1 — Native experience
 
-- [ ] Window lifecycle, tray, global hotkeys, startup settings
+- [x] Window lifecycle, system tray, global show/hide hotkey, and opt-in sign-in startup
 - [ ] Direct2D/DirectWrite/DirectComposition renderer
 - [ ] Motion system, blur/material treatment, responsive layouts
 - [ ] Quick command palette and app launcher
