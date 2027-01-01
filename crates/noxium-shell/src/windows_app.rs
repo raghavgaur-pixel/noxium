@@ -33,7 +33,8 @@ use windows_sys::Win32::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
         GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW,
         KillTimer, LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
-        SetTimer, SetWindowTextW, ShowWindow, TranslateMessage, WM_COMMAND, WM_CREATE, WM_DESTROY,
+        SetTimer, SetWindowTextW, ShowWindow, SW_HIDE, SW_SHOW, TranslateMessage, WM_COMMAND,
+        WM_CREATE, WM_DESTROY,
         WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW,
         WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
     },
@@ -419,18 +420,29 @@ unsafe fn begin_gemini_validation(hwnd: HWND) {
             };
 
             let message = match result {
-                None => "VALIDATION WORKER COULD NOT START / KEY RETAINED",
-                Some(Ok(())) => "GEMINI CONNECTED / KEY STORED IN WINDOWS CREDENTIAL MANAGER",
+                None => {
+                    COMPANION_READY.store(false, Ordering::Relaxed);
+                    "VALIDATION WORKER COULD NOT START / KEY RETAINED"
+                }
+                Some(Ok(())) => {
+                    COMPANION_READY.store(true, Ordering::Relaxed);
+                    "NOXY IS CONNECTED / READY WHEN YOU ARE"
+                }
                 Some(Err(GeminiError::Provider { status: 401, .. }))
                 | Some(Err(GeminiError::InvalidApiKey))
                 | Some(Err(GeminiError::MissingApiKey)) => {
+                    COMPANION_READY.store(false, Ordering::Relaxed);
                     let _ = WindowsCredentialStore.delete_gemini_key();
                     "GEMINI REJECTED THE KEY / REMOVED FROM CREDENTIAL MANAGER"
                 }
                 Some(Err(GeminiError::Provider { status: 403, .. })) => {
+                    COMPANION_READY.store(false, Ordering::Relaxed);
                     "GEMINI ACCESS RESTRICTED / KEY RETAINED FOR SETTINGS REVIEW"
                 }
-                Some(Err(_)) => "GEMINI COULD NOT BE VERIFIED / KEY RETAINED FOR RETRY",
+                Some(Err(_)) => {
+                    COMPANION_READY.store(false, Ordering::Relaxed);
+                    "GEMINI COULD NOT BE VERIFIED / KEY RETAINED FOR RETRY"
+                }
             };
 
             set_status(message);
