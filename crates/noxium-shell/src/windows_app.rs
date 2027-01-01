@@ -779,7 +779,7 @@ fn send_noxy_message(hwnd: HWND) {
             NOXY_BUSY.store(false, Ordering::Relaxed);
             let window = window_handle as HWND;
             unsafe {
-                PostMessageW(window, WM_APP_NOXY_REPLY, usize::from(had_error), 0);
+                PostMessageW(window, WM_APP_NOXY_REPLY, if had_error { 1 } else { 0 }, 0);
             }
         });
 
