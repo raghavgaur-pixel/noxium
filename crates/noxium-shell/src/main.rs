@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod windows_lifecycle;
+
+#[cfg(windows)]
 mod windows_app;
 
 #[cfg(windows)]

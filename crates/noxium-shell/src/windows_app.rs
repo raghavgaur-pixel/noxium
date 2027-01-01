@@ -35,7 +35,7 @@ use windows_sys::Win32::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
         GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW,
         KillTimer, LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
-        SendMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetTimer, SetWindowTextW, ShowWindow,
+        DestroyWindow, SendMessageW, SW_HIDE, SW_SHOW, SetTimer, SetWindowTextW, ShowWindow,
         TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
         WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD,
         WS_OVERLAPPEDWINDOW, WS_TABSTOP,
