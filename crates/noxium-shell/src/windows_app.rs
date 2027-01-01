@@ -794,6 +794,9 @@ fn send_noxy_message(hwnd: HWND) {
         );
         unsafe {
             EnableWindow(GetDlgItem(hwnd, CHAT_SEND_ID as i32), 1);
+            if COMPANION_READY.load(Ordering::Relaxed) {
+                EnableWindow(GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32), 1);
+            }
             refresh_chat_control(hwnd);
         }
         set_noxy_mood(hwnd, NoxyMood::Concerned);
