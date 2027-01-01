@@ -155,10 +155,10 @@ impl GeminiClient {
         &self,
         system_instruction: Option<&str>,
     ) -> Result<GeminiSession, GeminiError> {
-        if let Some(instruction) = system_instruction {
-            if instruction.len() > MAX_SYSTEM_BYTES {
-                return Err(GeminiError::SystemInstructionTooLarge { limit: MAX_SYSTEM_BYTES });
-            }
+        if let Some(instruction) = system_instruction
+            && instruction.len() > MAX_SYSTEM_BYTES
+        {
+            return Err(GeminiError::SystemInstructionTooLarge { limit: MAX_SYSTEM_BYTES });
         }
 
         Ok(GeminiSession {
@@ -275,13 +275,13 @@ fn visible_output(steps: &[Value]) -> String {
         }
         if let Some(blocks) = step.get("content").and_then(Value::as_array) {
             for block in blocks {
-                if block.get("type").and_then(Value::as_str) == Some("text") {
-                    if let Some(text) = block.get("text").and_then(Value::as_str) {
-                        if !output.is_empty() {
-                            output.push('\n');
-                        }
-                        output.push_str(text);
+                if block.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(text) = block.get("text").and_then(Value::as_str)
+                {
+                    if !output.is_empty() {
+                        output.push('\n');
                     }
+                    output.push_str(text);
                 }
             }
         }
