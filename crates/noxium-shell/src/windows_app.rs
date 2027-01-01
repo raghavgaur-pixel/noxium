@@ -664,13 +664,13 @@ unsafe fn layout_companion_controls(hwnd: HWND) {
         if !add.is_null() {
             unsafe {
                 MoveWindow(add, content_left + 28, 430, 190, 38, 1);
-                EnableWindow(add, i32::from(has_current));
+                EnableWindow(add, if has_current { 1 } else { 0 });
             }
         }
         if !remove.is_null() {
             unsafe {
                 MoveWindow(remove, content_left + 232, 430, 190, 38, 1);
-                EnableWindow(remove, i32::from(current_is_profile));
+                EnableWindow(remove, if current_is_profile { 1 } else { 0 });
             }
         }
         return;
