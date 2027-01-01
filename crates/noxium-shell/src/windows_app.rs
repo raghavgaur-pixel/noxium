@@ -15,16 +15,15 @@ use windows_sys::Win32::{
     Graphics::Gdi::{
         BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen,
         CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DeleteObject, EndPaint, FF_DONTCARE,
-        FW_BOLD, FW_NORMAL, FillRect, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-        PS_SOLID, RoundRect,
-        SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+        FW_BOLD, FW_NORMAL, FillRect, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+        RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-        GetClientRect, GetMessageW, IDC_ARROW, LoadCursorW, MSG, PostQuitMessage,
-        RegisterClassW, SW_SHOW, ShowWindow, TranslateMessage, WM_DESTROY, WM_ERASEBKGND,
-        WM_LBUTTONUP, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        GetClientRect, GetMessageW, IDC_ARROW, LoadCursorW, MSG, PostQuitMessage, RegisterClassW,
+        SW_SHOW, ShowWindow, TranslateMessage, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_PAINT,
+        WNDCLASSW, WS_OVERLAPPEDWINDOW,
     },
 };
 
