@@ -37,7 +37,8 @@ use windows_sys::Win32::{
         KillTimer, LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
         DestroyWindow, SendMessageW, SW_HIDE, SW_SHOW, SetTimer, SetWindowTextW, ShowWindow,
         TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
-        WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WNDCLASSW,
+        WS_BORDER, WS_CHILD,
         WS_OVERLAPPEDWINDOW, WS_TABSTOP,
     },
 };
@@ -163,7 +164,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
         create_companion_controls(hwnd, instance);
         layout_companion_controls(hwnd);
-        SetTimer(hwnd, TIMER_EYE_BLINK, 4_300, None);
 
         match windows_lifecycle::install_tray_icon(hwnd) {
             Ok(()) => {
@@ -247,6 +247,18 @@ unsafe extern "system" fn window_proc(
                 TrayAction::Toggle | TrayAction::Open => windows_lifecycle::show_main_window(hwnd),
                 TrayAction::Quit => unsafe { DestroyWindow(hwnd) },
                 TrayAction::None => {}
+            }
+            0
+        }
+        WM_SHOWWINDOW => {
+            unsafe {
+                if wparam != 0 {
+                    SetTimer(hwnd, TIMER_EYE_BLINK, 4_300, None);
+                } else {
+                    KillTimer(hwnd, TIMER_EYE_BLINK);
+                    KillTimer(hwnd, TIMER_EYE_ANIMATION);
+                    KillTimer(hwnd, TIMER_MOOD_RESET);
+                }
             }
             0
         }
