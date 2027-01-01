@@ -43,14 +43,11 @@ impl SecretStore for WindowsCredentialStore {
     fn store_gemini_key(&self, key: &str) -> Result<(), SecretError> {
         use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
         use windows_sys::Win32::Security::Credentials::{
-            CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+            CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
         };
 
         let key = validate_key(key)?;
-        let target: Vec<u16> = OsStr::new(GEMINI_TARGET)
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
+        let target: Vec<u16> = OsStr::new(GEMINI_TARGET).encode_wide().chain(Some(0)).collect();
         let blob = key.as_bytes();
 
         let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
@@ -62,9 +59,7 @@ impl SecretStore for WindowsCredentialStore {
 
         let success = unsafe { CredWriteW(&credential, 0) };
         if success == 0 {
-            Err(SecretError::CredentialManager(
-                std::io::Error::last_os_error().to_string(),
-            ))
+            Err(SecretError::CredentialManager(std::io::Error::last_os_error().to_string()))
         } else {
             Ok(())
         }
@@ -73,18 +68,14 @@ impl SecretStore for WindowsCredentialStore {
     fn read_gemini_key(&self) -> Result<Option<String>, SecretError> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Security::Credentials::{
-            CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
+            CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
         };
 
-        let target: Vec<u16> = std::ffi::OsStr::new(GEMINI_TARGET)
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
+        let target: Vec<u16> =
+            std::ffi::OsStr::new(GEMINI_TARGET).encode_wide().chain(Some(0)).collect();
         let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
 
-        let success = unsafe {
-            CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential)
-        };
+        let success = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) };
         if success == 0 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() == Some(1168) {
@@ -120,12 +111,10 @@ impl SecretStore for WindowsCredentialStore {
 
     fn delete_gemini_key(&self) -> Result<(), SecretError> {
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+        use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
 
-        let target: Vec<u16> = std::ffi::OsStr::new(GEMINI_TARGET)
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
+        let target: Vec<u16> =
+            std::ffi::OsStr::new(GEMINI_TARGET).encode_wide().chain(Some(0)).collect();
 
         let success = unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
         if success == 0 {

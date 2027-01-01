@@ -13,21 +13,36 @@ pub struct GamingProfile {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum PowerMode { Unchanged, Balanced, BestPerformance }
+pub enum PowerMode {
+    Unchanged,
+    Balanced,
+    BestPerformance,
+}
 
 impl Default for GamingProfile {
     fn default() -> Self {
-        Self { name: "Focus".into(), pause_animations: true, suppress_noxium_notifications: true,
-            suppress_os_notifications: false, preferred_power_mode: PowerMode::Unchanged, restore_on_exit: true }
+        Self {
+            name: "Focus".into(),
+            pause_animations: true,
+            suppress_noxium_notifications: true,
+            suppress_os_notifications: false,
+            preferred_power_mode: PowerMode::Unchanged,
+            restore_on_exit: true,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Change<T> { pub previous: T, pub applied: T }
+pub struct Change<T> {
+    pub previous: T,
+    pub applied: T,
+}
 
 impl<T: PartialEq> Change<T> {
     /// A restore operation is safe only if the current value is still the one we applied.
-    pub fn can_restore(&self, current: &T) -> bool { current == &self.applied }
+    pub fn can_restore(&self, current: &T) -> bool {
+        current == &self.applied
+    }
 }
 
 #[cfg(test)]

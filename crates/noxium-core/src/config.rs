@@ -45,10 +45,7 @@ impl Default for AppConfig {
                 suppress_notifications: false,
                 pause_nonessential_surfaces: true,
             },
-            companion: CompanionPreferences {
-                enabled: false,
-                model: "gemini-2.5-flash".into(),
-            },
+            companion: CompanionPreferences { enabled: false, model: "gemini-2.5-flash".into() },
         }
     }
 }
@@ -127,11 +124,7 @@ fn replace_file(from: &Path, to: &Path) -> Result<(), std::io::Error> {
 
     // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
     let result = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0x1 | 0x8) };
-    if result == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    if result == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -170,10 +163,7 @@ mod tests {
     fn unsupported_versions_fail_closed() {
         let path = std::env::temp_dir().join(format!("noxium-invalid-{}.json", std::process::id()));
         fs::write(&path, r#"{"version":999}"#).unwrap();
-        assert!(matches!(
-            AppConfig::load(&path),
-            Err(ConfigError::UnsupportedVersion(999))
-        ));
+        assert!(matches!(AppConfig::load(&path), Err(ConfigError::UnsupportedVersion(999))));
         let _ = fs::remove_file(path);
     }
 }

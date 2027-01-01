@@ -4,7 +4,11 @@
 mod windows_app;
 
 #[cfg(windows)]
-fn main() -> Result<(), Box<dyn std::error::Error>> { windows_app::run() }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    windows_app::run()
+}
 
 #[cfg(not(windows))]
-fn main() { eprintln!("Noxium is currently a Windows-only application."); }
+fn main() {
+    eprintln!("Noxium is currently a Windows-only application.");
+}
