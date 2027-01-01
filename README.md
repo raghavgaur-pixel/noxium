@@ -18,6 +18,7 @@ Noxium is a Rust-first Windows desktop companion and control centre. It is being
 
 - `noxium-core`: versioned configuration, theme tokens, gaming profile model, and secret storage adapter.
 - `noxium-shell`: native Win32 application shell with an early dark dashboard.
+- `noxium-companion`: Gemini Developer API client with stateless local conversation history.
 - `docs/`: architecture, roadmap, performance contract, and privacy model.
 
 ## Build on Windows
@@ -40,7 +41,7 @@ cargo run -p noxium-shell
 5. Gemini companion with user-provided API key, model selection, streaming, explicit context controls, and local secret storage.
 6. Gaming mode: reversible system preferences, per-game profiles, and transparent performance telemetry.
 
-See [the product roadmap](docs/PRODUCT_ROADMAP.md), [performance contract](docs/PERFORMANCE_CONTRACT.md), and [security model](docs/SECURITY_AND_PRIVACY.md).
+See [the product roadmap](docs/PRODUCT_ROADMAP.md), [performance contract](docs/PERFORMANCE_CONTRACT.md), [AI companion design](docs/AI_COMPANION.md), and [security model](docs/SECURITY_AND_PRIVACY.md).
 
 ## License
 
