@@ -15,8 +15,9 @@ use std::{
 
 use noxium_companion::{GeminiClient, GeminiError, NOXY_SYSTEM_INSTRUCTION};
 use super::windows_lifecycle::{self, TrayAction, GLOBAL_TOGGLE_HOTKEY_ID, WM_TRAY_CALLBACK};
+use super::windows_foreground::{self, ForegroundProcess, WM_APP_FOREGROUND_CHANGE};
 use noxium_core::{
-    config::AppConfig,
+    config::{AppConfig, GameProfile},
     secrets::{SecretStore, WindowsCredentialStore},
     theme::NOXIUM_DARK,
 };
@@ -34,6 +35,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
         GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW,
+        IsWindowVisible,
         KillTimer, LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
         DestroyWindow, SendMessageW, SW_HIDE, SW_SHOW, SetTimer, SetWindowTextW, ShowWindow,
         TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
@@ -57,6 +59,8 @@ const CHAT_INPUT_ID: u16 = 2_005;
 const CHAT_SEND_ID: u16 = 2_006;
 const CHAT_CLEAR_ID: u16 = 2_007;
 const STARTUP_TOGGLE_ID: u16 = 2_008;
+const GAME_ADD_BUTTON_ID: u16 = 2_009;
+const GAME_REMOVE_BUTTON_ID: u16 = 2_010;
 const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
 const BST_CHECKED: usize = 1;
@@ -73,6 +77,10 @@ static NOXY_SESSION: OnceLock<Mutex<Option<noxium_companion::GeminiSession>>> = 
 static COMPANION_READY: AtomicBool = AtomicBool::new(false);
 static COMPANION_VIEW: AtomicBool = AtomicBool::new(false);
 static PREFERENCES_VIEW: AtomicBool = AtomicBool::new(false);
+static GAMING_VIEW: AtomicBool = AtomicBool::new(false);
+static GAME_FOREGROUND: AtomicBool = AtomicBool::new(false);
+static FOREGROUND_APP: OnceLock<Mutex<Option<ForegroundProcess>>> = OnceLock::new();
+static FOREGROUND_MONITOR_READY: AtomicBool = AtomicBool::new(false);
 static TRAY_ICON_READY: AtomicBool = AtomicBool::new(false);
 static GLOBAL_HOTKEY_READY: AtomicBool = AtomicBool::new(false);
 static NOXY_BUSY: AtomicBool = AtomicBool::new(false);
@@ -165,6 +173,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         create_companion_controls(hwnd, instance);
         layout_companion_controls(hwnd);
 
+        match windows_foreground::start_monitor(hwnd) {
+            Ok(()) => FOREGROUND_MONITOR_READY.store(true, Ordering::Relaxed),
+            Err(error) => {
+                FOREGROUND_MONITOR_READY.store(false, Ordering::Relaxed);
+                set_status(&format!("FOREGROUND DETECTION UNAVAILABLE / {error}"));
+            }
+        }
+
         match windows_lifecycle::install_tray_icon(hwnd) {
             Ok(()) => {
                 TRAY_ICON_READY.store(true, Ordering::Relaxed);
@@ -251,15 +267,11 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_SHOWWINDOW => {
-            unsafe {
-                if wparam != 0 {
-                    SetTimer(hwnd, TIMER_EYE_BLINK, 4_300, None);
-                } else {
-                    KillTimer(hwnd, TIMER_EYE_BLINK);
-                    KillTimer(hwnd, TIMER_EYE_ANIMATION);
-                    KillTimer(hwnd, TIMER_MOOD_RESET);
-                }
-            }
+            sync_noxy_animation_timers(hwnd);
+            0
+        }
+        WM_APP_FOREGROUND_CHANGE => {
+            update_foreground_application(hwnd, wparam as HWND);
             0
         }
         WM_SIZE => {
@@ -294,6 +306,12 @@ unsafe extern "system" fn window_proc(
             } else if notification == 0 && control_id == CHAT_CLEAR_ID {
                 clear_noxy_conversation(hwnd);
                 0
+            } else if notification == 0 && control_id == GAME_ADD_BUTTON_ID {
+                add_current_foreground_game(hwnd);
+                0
+            } else if notification == 0 && control_id == GAME_REMOVE_BUTTON_ID {
+                remove_current_foreground_game(hwnd);
+                0
             } else if notification == 0 && control_id == STARTUP_TOGGLE_ID {
                 let checkbox = unsafe { GetDlgItem(hwnd, STARTUP_TOGGLE_ID as i32) };
                 let checked = !checkbox.is_null()
@@ -325,6 +343,10 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_APP_FOREGROUND_CHANGE => {
+            update_foreground_application(hwnd, wparam as HWND);
+            0
+        }
         WM_APP_NOXY_REPLY => {
             NOXY_BUSY.store(false, Ordering::Relaxed);
             unsafe {
@@ -345,6 +367,8 @@ unsafe extern "system" fn window_proc(
                 unsafe { paint_noxy_dashboard(hwnd) };
             } else if PREFERENCES_VIEW.load(Ordering::Relaxed) {
                 unsafe { paint_preferences_dashboard(hwnd) };
+            } else if GAMING_VIEW.load(Ordering::Relaxed) {
+                unsafe { paint_gaming_dashboard(hwnd) };
             } else {
                 unsafe { paint_dashboard(hwnd) };
             }
@@ -357,6 +381,25 @@ unsafe extern "system" fn window_proc(
             if (18..=206).contains(&x) && (116..=154).contains(&y) {
                 COMPANION_VIEW.store(false, Ordering::Relaxed);
                 PREFERENCES_VIEW.store(false, Ordering::Relaxed);
+                GAMING_VIEW.store(false, Ordering::Relaxed);
+                unsafe {
+                    layout_companion_controls(hwnd);
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
+                0
+            } else if (18..=206).contains(&x) && (164..=202).contains(&y) {
+                COMPANION_VIEW.store(false, Ordering::Relaxed);
+                PREFERENCES_VIEW.store(false, Ordering::Relaxed);
+                GAMING_VIEW.store(true, Ordering::Relaxed);
+                unsafe {
+                    layout_companion_controls(hwnd);
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
+                0
+            } else if (18..=206).contains(&x) && (164..=202).contains(&y) {
+                COMPANION_VIEW.store(false, Ordering::Relaxed);
+                PREFERENCES_VIEW.store(false, Ordering::Relaxed);
+                GAMING_VIEW.store(true, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
                     InvalidateRect(hwnd, ptr::null(), 0);
@@ -365,6 +408,8 @@ unsafe extern "system" fn window_proc(
             } else if (18..=206).contains(&x) && (212..=250).contains(&y) {
                 COMPANION_VIEW.store(true, Ordering::Relaxed);
                 PREFERENCES_VIEW.store(false, Ordering::Relaxed);
+                GAMING_VIEW.store(false, Ordering::Relaxed);
+                GAMING_VIEW.store(false, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
                     InvalidateRect(hwnd, ptr::null(), 0);
@@ -373,6 +418,8 @@ unsafe extern "system" fn window_proc(
             } else if (18..=206).contains(&x) && (308..=346).contains(&y) {
                 COMPANION_VIEW.store(false, Ordering::Relaxed);
                 PREFERENCES_VIEW.store(true, Ordering::Relaxed);
+                GAMING_VIEW.store(false, Ordering::Relaxed);
+                GAMING_VIEW.store(false, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
                     InvalidateRect(hwnd, ptr::null(), 0);
@@ -380,9 +427,10 @@ unsafe extern "system" fn window_proc(
                 0
             } else if !COMPANION_VIEW.load(Ordering::Relaxed)
                 && !PREFERENCES_VIEW.load(Ordering::Relaxed)
+                && !GAMING_VIEW.load(Ordering::Relaxed)
                 && point_in_game_button(x, y)
             {
-                toggle_game_mode();
+                toggle_game_mode(hwnd);
                 unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 0
             } else {
@@ -393,6 +441,8 @@ unsafe extern "system" fn window_proc(
             unsafe {
                 windows_lifecycle::remove_tray_icon(hwnd);
                 windows_lifecycle::unregister_global_hotkey(hwnd);
+                windows_foreground::stop_monitor();
+                FOREGROUND_MONITOR_READY.store(false, Ordering::Relaxed);
                 TRAY_ICON_READY.store(false, Ordering::Relaxed);
                 GLOBAL_HOTKEY_READY.store(false, Ordering::Relaxed);
                 KillTimer(hwnd, TIMER_EYE_BLINK);
@@ -500,6 +550,34 @@ unsafe extern "system" fn window_proc(
         CreateWindowExW(
             0,
             button_class.as_ptr(),
+            wide("ADD CURRENT APP").as_ptr(),
+            WS_CHILD | WS_TABSTOP,
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            GAME_ADD_BUTTON_ID as usize as _,
+            instance,
+            ptr::null(),
+        );
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            wide("REMOVE PROFILE").as_ptr(),
+            WS_CHILD | WS_TABSTOP,
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            GAME_REMOVE_BUTTON_ID as usize as _,
+            instance,
+            ptr::null(),
+        );
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
             wide("CLEAR").as_ptr(),
             WS_CHILD | WS_TABSTOP,
             0,
@@ -544,6 +622,7 @@ unsafe fn layout_companion_controls(hwnd: HWND) {
     let content_right = width - 40;
     let companion_view = COMPANION_VIEW.load(Ordering::Relaxed);
     let preferences_view = PREFERENCES_VIEW.load(Ordering::Relaxed);
+    let gaming_view = GAMING_VIEW.load(Ordering::Relaxed);
     let connected = COMPANION_READY.load(Ordering::Relaxed);
     let ids = [
         GEMINI_KEY_EDIT_ID,
@@ -554,11 +633,15 @@ unsafe fn layout_companion_controls(hwnd: HWND) {
         CHAT_SEND_ID,
         CHAT_CLEAR_ID,
         STARTUP_TOGGLE_ID,
+        GAME_ADD_BUTTON_ID,
+        GAME_REMOVE_BUTTON_ID,
     ];
 
     for id in ids {
         let visible = if preferences_view {
             id == STARTUP_TOGGLE_ID
+        } else if gaming_view {
+            matches!(id, GAME_ADD_BUTTON_ID | GAME_REMOVE_BUTTON_ID)
         } else if companion_view && connected {
             matches!(
                 id,
@@ -574,6 +657,32 @@ unsafe fn layout_companion_controls(hwnd: HWND) {
             false
         };
         unsafe { show_child(hwnd, id, visible) };
+    }
+
+    if gaming_view {
+        let add = unsafe { GetDlgItem(hwnd, GAME_ADD_BUTTON_ID as i32) };
+        let remove = unsafe { GetDlgItem(hwnd, GAME_REMOVE_BUTTON_ID as i32) };
+        let current = current_foreground_application();
+        let has_current = current
+            .as_ref()
+            .is_some_and(|process| process.process_id != std::process::id());
+        let current_is_profile = current
+            .as_ref()
+            .and_then(ForegroundProcess::executable_name)
+            .is_some_and(|name| is_known_game(name));
+        if !add.is_null() {
+            unsafe {
+                MoveWindow(add, content_left + 28, 430, 190, 38, 1);
+                EnableWindow(add, i32::from(has_current));
+            }
+        }
+        if !remove.is_null() {
+            unsafe {
+                MoveWindow(remove, content_left + 232, 430, 190, 38, 1);
+                EnableWindow(remove, i32::from(current_is_profile));
+            }
+        }
+        return;
     }
 
     if preferences_view {
@@ -983,24 +1092,36 @@ fn set_noxy_mood(hwnd: HWND, mood: NoxyMood) {
             }
         }
     }
-    unsafe {
-        match mood {
-            NoxyMood::Speaking => {
-                SetTimer(hwnd, TIMER_MOOD_RESET, 1_600, None);
+    sync_noxy_animation_timers(hwnd);
+    let active = unsafe { IsWindowVisible(hwnd) } != 0
+        && COMPANION_VIEW.load(Ordering::Relaxed)
+        && !GAME_FOREGROUND.load(Ordering::Relaxed);
+    if active {
+        unsafe {
+            match mood {
+                NoxyMood::Speaking => {
+                    SetTimer(hwnd, TIMER_MOOD_RESET, 1_600, None);
+                }
+                NoxyMood::Concerned => {
+                    SetTimer(hwnd, TIMER_MOOD_RESET, 2_600, None);
+                }
+                NoxyMood::Idle | NoxyMood::Focused | NoxyMood::Thinking => {
+                    KillTimer(hwnd, TIMER_MOOD_RESET);
+                }
             }
-            NoxyMood::Concerned => {
-                SetTimer(hwnd, TIMER_MOOD_RESET, 2_600, None);
-            }
-            NoxyMood::Idle | NoxyMood::Focused | NoxyMood::Thinking => {
-                KillTimer(hwnd, TIMER_MOOD_RESET);
-            }
+            SetTimer(hwnd, TIMER_EYE_ANIMATION, 32, None);
+            InvalidateRect(hwnd, ptr::null(), 0);
         }
-        SetTimer(hwnd, TIMER_EYE_ANIMATION, 32, None);
-        InvalidateRect(hwnd, ptr::null(), 0);
     }
 }
 
 fn update_noxy_gaze(hwnd: HWND, x: i32, y: i32) {
+    if unsafe { IsWindowVisible(hwnd) } == 0
+        || !COMPANION_VIEW.load(Ordering::Relaxed)
+        || GAME_FOREGROUND.load(Ordering::Relaxed)
+    {
+        return;
+    }
     if let Some(eyes) = NOXY_EYES.get()
         && let Ok(mut eyes) = eyes.lock()
         && !matches!(eyes.mood, NoxyMood::Thinking)
@@ -1273,6 +1394,261 @@ unsafe fn paint_noxy_dashboard(hwnd: HWND) {
     unsafe { EndPaint(hwnd, &paint) };
 }
 
+fn current_foreground_application() -> Option<ForegroundProcess> {
+    FOREGROUND_APP
+        .get()
+        .and_then(|current| current.lock().ok().and_then(|current| current.clone()))
+}
+
+fn current_foreground_executable() -> Option<String> {
+    current_foreground_application()
+        .and_then(|process| process.executable_name().map(str::to_owned))
+}
+
+fn is_known_game(executable: &str) -> bool {
+    APP_CONFIG
+        .get()
+        .and_then(|config| {
+            config.lock().ok().map(|config| {
+                config.gaming.known_games.iter().any(|profile| profile.matches(executable))
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn current_game_is_active() -> bool {
+    GAME_FOREGROUND.load(Ordering::Relaxed)
+}
+
+fn update_foreground_application(hwnd: HWND, foreground_window: HWND) {
+    let Some(process) = windows_foreground::inspect_window(foreground_window) else {
+        GAME_FOREGROUND.store(false, Ordering::Relaxed);
+        sync_noxy_animation_timers(hwnd);
+        return;
+    };
+
+    // When Noxium itself becomes foreground, preserve the last external app so the user can
+    // add that app to the allow-list from the Gaming page without racing focus changes.
+    if process.process_id == std::process::id() {
+        GAME_FOREGROUND.store(false, Ordering::Relaxed);
+        sync_noxy_animation_timers(hwnd);
+        return;
+    }
+
+    if let Some(foreground) = FOREGROUND_APP.get()
+        && let Ok(mut foreground) = foreground.lock()
+    {
+        *foreground = Some(process.clone());
+    }
+
+    let executable = process.executable_name().unwrap_or("unknown.exe");
+    let game_active = game_mode_enabled() && is_known_game(executable);
+    GAME_FOREGROUND.store(game_active, Ordering::Relaxed);
+    sync_noxy_animation_timers(hwnd);
+
+    if game_active {
+        set_status_and_redraw(hwnd, &format!("GAME PROFILE ACTIVE / {executable}"));
+    } else {
+        set_status_and_redraw(hwnd, &format!("FOREGROUND APPLICATION / {executable}"));
+    }
+}
+
+fn refresh_game_detection(hwnd: HWND) {
+    let active = current_foreground_executable()
+        .as_deref()
+        .is_some_and(|executable| game_mode_enabled() && is_known_game(executable));
+    GAME_FOREGROUND.store(active, Ordering::Relaxed);
+    sync_noxy_animation_timers(hwnd);
+}
+
+fn add_current_foreground_game(hwnd: HWND) {
+    let Some(process) = current_foreground_application() else {
+        set_status_and_redraw(hwnd, "NO EXTERNAL APPLICATION IS AVAILABLE TO ADD");
+        return;
+    };
+    if process.process_id == std::process::id() {
+        set_status_and_redraw(hwnd, "SWITCH TO THE APPLICATION YOU WANT TO ADD FIRST");
+        return;
+    }
+    let Some(executable) = process.executable_name().map(str::to_owned) else {
+        set_status_and_redraw(hwnd, "COULD NOT READ THE APPLICATION EXECUTABLE NAME");
+        return;
+    };
+    let (Some(config_lock), Some(path)) = (APP_CONFIG.get(), CONFIG_PATH.get()) else {
+        set_status_and_redraw(hwnd, "GAME PROFILE STORAGE IS NOT READY");
+        return;
+    };
+    let Ok(mut config) = config_lock.lock() else {
+        set_status_and_redraw(hwnd, "GAME PROFILE STORAGE IS BUSY");
+        return;
+    };
+    if config.gaming.known_games.iter().any(|profile| profile.matches(&executable)) {
+        set_status_and_redraw(hwnd, &format!("ALREADY IN GAME PROFILES / {executable}"));
+        return;
+    }
+    let Some(profile) = GameProfile::new(&executable) else {
+        set_status_and_redraw(hwnd, "EXECUTABLE NAME IS NOT VALID");
+        return;
+    };
+    config.gaming.known_games.push(profile);
+    if let Err(error) = config.save_atomic(path) {
+        config.gaming.known_games.pop();
+        set_status_and_redraw(hwnd, &format!("COULD NOT SAVE GAME PROFILE / {error}"));
+        return;
+    }
+    drop(config);
+    refresh_game_detection(hwnd);
+    set_status_and_redraw(hwnd, &format!("ADDED GAME PROFILE / {executable}"));
+}
+
+fn remove_current_foreground_game(hwnd: HWND) {
+    let Some(executable) = current_foreground_executable() else {
+        set_status_and_redraw(hwnd, "NO EXTERNAL APPLICATION IS AVAILABLE");
+        return;
+    };
+    let (Some(config_lock), Some(path)) = (APP_CONFIG.get(), CONFIG_PATH.get()) else {
+        set_status_and_redraw(hwnd, "GAME PROFILE STORAGE IS NOT READY");
+        return;
+    };
+    let Ok(mut config) = config_lock.lock() else {
+        set_status_and_redraw(hwnd, "GAME PROFILE STORAGE IS BUSY");
+        return;
+    };
+    let Some(index) = config.gaming.known_games.iter().position(|profile| profile.matches(&executable)) else {
+        set_status_and_redraw(hwnd, &format!("NO PROFILE FOUND / {executable}"));
+        return;
+    };
+    let removed = config.gaming.known_games.remove(index);
+    if let Err(error) = config.save_atomic(path) {
+        config.gaming.known_games.insert(index, removed);
+        set_status_and_redraw(hwnd, &format!("COULD NOT SAVE GAME PROFILE / {error}"));
+        return;
+    }
+    drop(config);
+    refresh_game_detection(hwnd);
+    set_status_and_redraw(hwnd, &format!("REMOVED GAME PROFILE / {executable}"));
+}
+
+fn sync_noxy_animation_timers(hwnd: HWND) {
+    let should_animate = unsafe { IsWindowVisible(hwnd) } != 0
+        && COMPANION_VIEW.load(Ordering::Relaxed)
+        && !GAME_FOREGROUND.load(Ordering::Relaxed);
+    unsafe {
+        if should_animate {
+            SetTimer(hwnd, TIMER_EYE_BLINK, 4_300, None);
+        } else {
+            KillTimer(hwnd, TIMER_EYE_BLINK);
+            KillTimer(hwnd, TIMER_EYE_ANIMATION);
+            KillTimer(hwnd, TIMER_MOOD_RESET);
+        }
+    }
+}
+
+unsafe fn paint_gaming_dashboard(hwnd: HWND) {
+    let mut paint: PAINTSTRUCT = unsafe { mem::zeroed() };
+    let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
+    if hdc.is_null() {
+        return;
+    }
+    let mut client: RECT = unsafe { mem::zeroed() };
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let height = client.bottom - client.top;
+    let right = client.right - 40;
+
+    fill_rect(hdc, &client, color(8, 8, 12));
+    fill_rect(
+        hdc,
+        &RECT { left: 0, top: 0, right: 224, bottom: height },
+        color(12, 12, 16),
+    );
+    draw_text(hdc, 30, 30, "NOXIUM", 24, FW_BOLD, color(245, 245, 248));
+    draw_text(hdc, 31, 62, "DESKTOP / CONTROL", 9, FW_BOLD, color(255, 20, 94));
+    draw_nav_item(hdc, 18, 116, "Overview", false);
+    draw_nav_item(hdc, 18, 164, "Gaming", true);
+    draw_nav_item(hdc, 18, 212, "Noxy", false);
+    draw_nav_item(hdc, 18, 260, "Integrations", false);
+    draw_nav_item(hdc, 18, 308, "Preferences", false);
+
+    draw_text(hdc, 264, 40, "FOREGROUND INTELLIGENCE", 10, FW_BOLD, color(255, 20, 94));
+    draw_text(hdc, 264, 67, "Gaming profiles", 32, FW_BOLD, color(245, 245, 248));
+    draw_text(
+        hdc,
+        264,
+        111,
+        "Noxium watches foreground changes, not process memory.",
+        12,
+        FW_NORMAL,
+        color(154, 150, 164),
+    );
+
+    let detection = RECT { left: 264, top: 148, right, bottom: 270 };
+    round_panel(hdc, &detection, color(18, 17, 24), color(48, 35, 51));
+    draw_text(hdc, 292, 178, "AUTOMATIC DETECTION", 9, FW_BOLD, color(255, 20, 94));
+    draw_text(
+        hdc,
+        292,
+        210,
+        if game_mode_enabled() { "ENABLED" } else { "DISABLED" },
+        19,
+        FW_BOLD,
+        if game_mode_enabled() { color(255, 20, 94) } else { color(170, 165, 178) },
+    );
+    draw_text(
+        hdc,
+        292,
+        244,
+        if current_game_is_active() {
+            "A SAVED GAME PROFILE IS CURRENTLY ACTIVE"
+        } else {
+            "No saved game profile is currently active"
+        },
+        10,
+        FW_NORMAL,
+        color(145, 145, 158),
+    );
+
+    let foreground = current_foreground_executable().unwrap_or_else(|| "Unknown".to_owned());
+    let current = RECT { left: 264, top: 288, right, bottom: 402 };
+    round_panel(hdc, &current, color(18, 17, 24), color(48, 35, 51));
+    draw_text(hdc, 292, 316, "LAST EXTERNAL APPLICATION", 9, FW_BOLD, color(255, 20, 94));
+    draw_text(hdc, 292, 350, &foreground, 17, FW_BOLD, color(245, 245, 248));
+
+    let add = RECT { left: 264, top: 420, right: 456, bottom: 464 };
+    let remove = RECT { left: 470, top: 420, right: 662, bottom: 464 };
+    round_panel(hdc, &add, color(34, 19, 29), color(94, 36, 60));
+    round_panel(hdc, &remove, color(18, 17, 24), color(66, 54, 68));
+    draw_text(hdc, 282, 435, "ADD CURRENT APP", 9, FW_BOLD, color(255, 225, 234));
+    draw_text(hdc, 487, 435, "REMOVE PROFILE", 9, FW_BOLD, color(195, 188, 202));
+
+    let profiles = APP_CONFIG
+        .get()
+        .and_then(|config| config.lock().ok().map(|config| config.gaming.known_games.clone()))
+        .unwrap_or_default();
+    draw_text(
+        hdc,
+        264,
+        510,
+        &format!("SAVED GAME EXECUTABLES / {}", profiles.len()),
+        9,
+        FW_BOLD,
+        color(255, 20, 94),
+    );
+    for (index, profile) in profiles.iter().take(7).enumerate() {
+        draw_text(
+            hdc,
+            292,
+            540 + index as i32 * 24,
+            &profile.executable,
+            10,
+            FW_NORMAL,
+            color(165, 160, 174),
+        );
+    }
+
+    draw_text(hdc, 264, height - 24, &current_status(), 8, FW_NORMAL, color(114, 110, 126));
+    unsafe { EndPaint(hwnd, &paint) };
+}
+
 unsafe fn paint_preferences_dashboard(hwnd: HWND) {
     let mut paint: PAINTSTRUCT = unsafe { mem::zeroed() };
     let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
@@ -1435,6 +1811,9 @@ fn initialize_config() -> Result<(), Box<dyn std::error::Error>> {
     NOXY_EYES
         .set(Mutex::new(NoxyEyes::default()))
         .map_err(|_| io::Error::other("Noxy eyes were initialized more than once"))?;
+    FOREGROUND_APP
+        .set(Mutex::new(None))
+        .map_err(|_| io::Error::other("foreground application state was initialized more than once"))?;
 
     let has_key = WindowsCredentialStore.read_gemini_key().ok().flatten().is_some();
     COMPANION_READY.store(has_key, Ordering::Relaxed);
@@ -1468,7 +1847,7 @@ fn game_mode_enabled() -> bool {
         .unwrap_or(false)
 }
 
-fn toggle_game_mode() {
+fn toggle_game_mode(hwnd: HWND) {
     let Some(config_lock) = APP_CONFIG.get() else {
         set_status("ERROR / CONFIGURATION NOT READY");
         return;
@@ -1486,17 +1865,19 @@ fn toggle_game_mode() {
     let previous = config.gaming.enabled;
     config.gaming.enabled = !previous;
 
-    match config.save_atomic(path) {
-        Ok(()) => set_status(if config.gaming.enabled {
-            "GAME PROFILE ENABLED / SAVED LOCALLY"
+    let save_result = config.save_atomic(path);
+    if let Err(error) = save_result {
+        config.gaming.enabled = previous;
+        set_status(&format!("SAVE FAILED / {error}"));
+    } else {
+        set_status(if config.gaming.enabled {
+            "GAME PROFILE DETECTION ENABLED"
         } else {
-            "GAME PROFILE DISABLED / SAVED LOCALLY"
-        }),
-        Err(error) => {
-            config.gaming.enabled = previous;
-            set_status(&format!("SAVE FAILED / {error}"));
-        }
+            "GAME PROFILE DETECTION DISABLED"
+        });
     }
+    drop(config);
+    refresh_game_detection(hwnd);
 }
 
 fn set_status(message: &str) {

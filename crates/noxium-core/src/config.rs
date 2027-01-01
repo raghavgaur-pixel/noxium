@@ -22,10 +22,32 @@ pub struct AppConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GameProfile {
+    /// Executable basename only, e.g. "eldenring.exe". Never a process path.
+    pub executable: String,
+}
+
+impl GameProfile {
+    pub fn new(executable: &str) -> Option<Self> {
+        let executable = executable.trim();
+        if executable.is_empty() || executable.contains(['\\\\', '/']) {
+            return None;
+        }
+        Some(Self { executable: executable.to_lowercase() })
+    }
+
+    pub fn matches(&self, executable: &str) -> bool {
+        self.executable.eq_ignore_ascii_case(executable)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GamingPreferences {
     pub enabled: bool,
     pub suppress_notifications: bool,
     pub pause_nonessential_surfaces: bool,
+    #[serde(default)]
+    pub known_games: Vec<GameProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -44,6 +66,7 @@ impl Default for AppConfig {
                 enabled: false,
                 suppress_notifications: false,
                 pause_nonessential_surfaces: true,
+                known_games: Vec::new(),
             },
             companion: CompanionPreferences { enabled: false, model: "gemini-3.8-flash".into() },
         }
@@ -163,6 +186,35 @@ mod tests {
         assert_eq!(AppConfig::load(&path).unwrap(), updated);
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn older_config_without_known_games_remains_compatible() {
+        let older = r#"{
+            "version": 1,
+            "theme": "noxium-dark",
+            "launch_on_startup": false,
+            "gaming": {
+                "enabled": false,
+                "suppress_notifications": false,
+                "pause_nonessential_surfaces": true
+            },
+            "companion": {
+                "enabled": false,
+                "model": "gemini-3.8-flash"
+            }
+        }"#;
+        let config: AppConfig = serde_json::from_str(older).unwrap();
+        assert!(config.gaming.known_games.is_empty());
+    }
+
+    #[test]
+    fn game_profiles_only_accept_executable_basenames() {
+        let profile = GameProfile::new("EldenRing.EXE").unwrap();
+        assert_eq!(profile.executable, "eldenring.exe");
+        assert!(profile.matches("ELDENRING.exe"));
+        assert!(GameProfile::new("").is_none());
+        assert!(GameProfile::new(r"C:\Games\game.exe").is_none());
     }
 
     #[test]

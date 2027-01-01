@@ -22,10 +22,10 @@
 
 ## Phase 2 — Gaming intelligence
 
-- [ ] Foreground game detection via documented Windows APIs
-- [ ] Per-game profiles and user-defined triggers
+- [x] Event-driven foreground application detection via documented Windows APIs
+- [x] User-managed per-game executable allow-list with add/remove controls
 - [ ] Reversible power mode and notification preferences
-- [ ] Pause Noxium animations and nonessential surfaces while a game is foreground
+- [x] Suspend Noxy animation timers while a saved game profile is foreground
 - [ ] Transparent before/after telemetry; no unverified FPS promises
 
 ## Phase 3 — Social and productivity

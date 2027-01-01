@@ -4,6 +4,9 @@
 mod windows_lifecycle;
 
 #[cfg(windows)]
+mod windows_foreground;
+
+#[cfg(windows)]
 mod windows_app;
 
 #[cfg(windows)]
