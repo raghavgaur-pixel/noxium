@@ -3,11 +3,11 @@
 //! Uses the Interactions API with store=false. Conversation steps remain in a bounded
 //! local session and are replayed for stateless turns. Call async methods off the UI thread.
 
-use std::{fmt, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 use reqwest::{
     Client as HttpClient,
-    header::{CONTENT_TYPE, HeaderValue},
+    header::{ACCEPT, CONTENT_TYPE, HeaderValue},
     redirect::Policy,
 };
 use serde_json::{Value, json};
@@ -63,6 +63,8 @@ pub enum GeminiError {
     InvalidResponse(#[from] serde_json::Error),
     #[error("Gemini returned no visible text output")]
     EmptyOutput,
+    #[error("Gemini requested a tool action that Noxium has not enabled")]
+    UnsupportedAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +281,352 @@ impl GeminiClient {
         session.completed_turns += 1;
         Ok(AssistantReply { text })
     }
+    /// Stream a user turn from the Gemini Interactions API using server-sent events.
+    ///
+    /// Text deltas are emitted as they arrive, but the local conversation history is committed
+    /// only after interaction.completed. Thought signatures remain opaque and are never emitted.
+    pub async fn send_streaming<F>(
+        &self,
+        session: &mut GeminiSession,
+        prompt: &str,
+        mut on_text_delta: F,
+    ) -> Result<AssistantReply, GeminiError>
+    where
+        F: FnMut(&str),
+    {
+        validate_prompt(prompt)?;
+
+        if session.completed_turns >= MAX_TURNS {
+            return Err(GeminiError::ConversationTurnLimit { limit: MAX_TURNS });
+        }
+
+        let mut input = session.history.clone();
+        input.push(json!({
+            "type": "user_input",
+            "content": [{"type": "text", "text": prompt}]
+        }));
+
+        let mut body = json!({
+            "model": self.model,
+            "input": input,
+            "store": false,
+            "stream": true
+        });
+        if let Some(instruction) = session.system_instruction.as_deref() {
+            body["system_instruction"] = Value::String(instruction.to_owned());
+        }
+
+        let serialized = serde_json::to_vec(&body)?;
+        if serialized.len() > MAX_HISTORY_BYTES {
+            return Err(GeminiError::ConversationHistoryTooLarge { limit: MAX_HISTORY_BYTES });
+        }
+
+        let mut key_header = HeaderValue::from_bytes(self.api_key.as_bytes())
+            .map_err(|_| GeminiError::InvalidApiKey)?;
+        key_header.set_sensitive(true);
+
+        let mut response = self
+            .http
+            .post(ENDPOINT)
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "text/event-stream")
+            .header(API_KEY_HEADER, key_header)
+            .header(API_REVISION_HEADER, API_REVISION)
+            .body(serialized)
+            .send()
+            .await?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                    return Err(GeminiError::ResponseTooLarge { limit: MAX_RESPONSE_BYTES });
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            return Err(provider_error(status.as_u16(), &bytes, &self.api_key));
+        }
+
+        let mut decoder = SseDecoder::default();
+        let mut stream_state = InteractionStream::default();
+        let mut total_bytes = 0usize;
+
+        while let Some(chunk) = response.chunk().await? {
+            total_bytes = total_bytes.saturating_add(chunk.len());
+            if total_bytes > MAX_RESPONSE_BYTES {
+                return Err(GeminiError::ResponseTooLarge { limit: MAX_RESPONSE_BYTES });
+            }
+            decoder.feed(
+                &chunk,
+                &mut stream_state,
+                &self.api_key,
+                &mut on_text_delta,
+            )?;
+        }
+        decoder.finish(
+            &mut stream_state,
+            &self.api_key,
+            &mut on_text_delta,
+        )?;
+
+        if stream_state.requires_action {
+            return Err(GeminiError::UnsupportedAction);
+        }
+        if !stream_state.completed {
+            return Err(GeminiError::Provider {
+                status: 502,
+                message: "The Gemini stream ended before the interaction completed.".to_owned(),
+            });
+        }
+        if stream_state.visible_text.trim().is_empty() {
+            return Err(GeminiError::EmptyOutput);
+        }
+
+        let mut next_history = input;
+        next_history.extend(stream_state.steps.into_values());
+        if serde_json::to_vec(&next_history)?.len() > MAX_HISTORY_BYTES {
+            return Err(GeminiError::ConversationHistoryTooLarge { limit: MAX_HISTORY_BYTES });
+        }
+
+        session.history = next_history;
+        session.completed_turns += 1;
+        Ok(AssistantReply { text: stream_state.visible_text })
+    }
+
+}
+
+
+#[derive(Default)]
+struct SseDecoder {
+    line: Vec<u8>,
+    event_name: String,
+    data_lines: Vec<String>,
+}
+
+impl SseDecoder {
+    fn feed<F>(
+        &mut self,
+        bytes: &[u8],
+        state: &mut InteractionStream,
+        api_key: &str,
+        on_text_delta: &mut F,
+    ) -> Result<(), GeminiError>
+    where
+        F: FnMut(&str),
+    {
+        for byte in bytes {
+            if *byte == b'\\n' {
+                self.process_line(state, api_key, on_text_delta)?;
+            } else if *byte != b'\\r' {
+                if self.line.len() >= 128 * 1024 {
+                    return Err(GeminiError::ResponseTooLarge { limit: MAX_RESPONSE_BYTES });
+                }
+                self.line.push(*byte);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish<F>(
+        &mut self,
+        state: &mut InteractionStream,
+        api_key: &str,
+        on_text_delta: &mut F,
+    ) -> Result<(), GeminiError>
+    where
+        F: FnMut(&str),
+    {
+        if !self.line.is_empty() {
+            self.dispatch_line(state, api_key, on_text_delta)?;
+            self.line.clear();
+        }
+        self.dispatch_event(state, api_key, on_text_delta)
+    }
+
+    fn process_line<F>(
+        &mut self,
+        state: &mut InteractionStream,
+        api_key: &str,
+        on_text_delta: &mut F,
+    ) -> Result<(), GeminiError>
+    where
+        F: FnMut(&str),
+    {
+        self.dispatch_line(state, api_key, on_text_delta)?;
+        self.line.clear()
+            ;
+        Ok(())
+    }
+
+    fn dispatch_line<F>(
+        &mut self,
+        state: &mut InteractionStream,
+        api_key: &str,
+        on_text_delta: &mut F,
+    ) -> Result<(), GeminiError>
+    where
+        F: FnMut(&str),
+    {
+        let line = String::from_utf8_lossy(&self.line);
+        let line = line.as_ref();
+        if line.is_empty() {
+            return self.dispatch_event(state, api_key, on_text_delta);
+        }
+        if line.starts_with(':') {
+            return Ok(());
+        }
+        if let Some(value) = line.strip_prefix("event:") {
+            self.event_name = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("data:") {
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            self.data_lines.push(value.to_owned());
+        }
+        Ok(())
+    }
+
+    fn dispatch_event<F>(
+        &mut self,
+        state: &mut InteractionStream,
+        api_key: &str,
+        on_text_delta: &mut F,
+    ) -> Result<(), GeminiError>
+    where
+        F: FnMut(&str),
+    {
+        if self.data_lines.is_empty() {
+            self.event_name.clear();
+            return Ok(());
+        }
+        let data = self.data_lines.join("\\n");
+        let event_name = std::mem::take(&mut self.event_name);
+        self.data_lines.clear();
+        if data.trim() == "[DONE]" {
+            return Ok(());
+        }
+        state.apply_event(&event_name, &data, api_key, on_text_delta)
+    }
+}
+
+#[derive(Default)]
+struct InteractionStream {
+    steps: BTreeMap<usize, Value>,
+    visible_text: String,
+    completed: bool,
+    requires_action: bool,
+}
+
+impl InteractionStream {
+    fn apply_event<F>(
+        &mut self,
+        event_name: &str,
+        data: &str,
+        api_key: &str,
+        on_text_delta: &mut F,
+    ) -> Result<(), GeminiError>
+    where
+        F: FnMut(&str),
+    {
+        let payload: Value = serde_json::from_str(data)?;
+        let event_type = payload
+            .get("event_type")
+            .and_then(Value::as_str)
+            .unwrap_or(event_name);
+
+        match event_type {
+            "step.start" => {
+                let index = event_index(&payload)?;
+                let step = payload.get("step").cloned().ok_or(GeminiError::EmptyOutput)?;
+                let step_type = step.get("type").and_then(Value::as_str).unwrap_or_default();
+                if step_type == "function_call" {
+                    self.requires_action = true;
+                }
+                let mut step = step;
+                if step_type == "model_output" && !step.get("content").is_some_and(Value::is_array) {
+                    step["content"] = Value::Array(Vec::new());
+                }
+                self.steps.insert(index, step);
+            }
+            "step.delta" => {
+                let index = event_index(&payload)?;
+                let delta = payload.get("delta").ok_or(GeminiError::EmptyOutput)?;
+                let delta_type = delta.get("type").and_then(Value::as_str).unwrap_or_default();
+                let step = self.steps.entry(index).or_insert_with(|| json!({"type":"unknown"}));
+                match delta_type {
+                    "text" => {
+                        let text = delta.get("text").and_then(Value::as_str).ok_or(GeminiError::EmptyOutput)?;
+                        if step.get("type").and_then(Value::as_str) != Some("model_output") {
+                            return Ok(());
+                        }
+                        append_model_text(step, text);
+                        self.visible_text.push_str(text);
+                        on_text_delta(text);
+                    }
+                    "thought_signature" => {
+                        let signature = delta
+                            .get("signature")
+                            .and_then(Value::as_str)
+                            .ok_or(GeminiError::EmptyOutput)?;
+                        let previous = step.get("signature").and_then(Value::as_str).unwrap_or_default();
+                        step["signature"] = Value::String(format!("{previous}{signature}"));
+                    }
+                    "thought_summary" => {
+                        let summary = delta.get("content").cloned().ok_or(GeminiError::EmptyOutput)?;
+                        if !step.get("summary").is_some_and(Value::is_array) {
+                            step["summary"] = Value::Array(Vec::new());
+                        }
+                        step["summary"].as_array_mut().expect("summary array was initialized").push(summary);
+                    }
+                    "arguments_delta" => {
+                        self.requires_action = true;
+                    }
+                    _ => {}
+                }
+            }
+            "interaction.completed" => {
+                let status = payload
+                    .pointer("/interaction/status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                self.requires_action |= status == "requires_action";
+                self.completed = status == "completed";
+            }
+            "interaction.status_update" => {
+                let status = payload.get("status").and_then(Value::as_str).unwrap_or_default();
+                self.requires_action |= status == "requires_action";
+            }
+            "error" => {
+                return Err(provider_error(500, data.as_bytes(), api_key));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn event_index(payload: &Value) -> Result<usize, GeminiError> {
+    payload
+        .get("index")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or(GeminiError::EmptyOutput)
+}
+
+fn append_model_text(step: &mut Value, text: &str) {
+    if !step.get("content").is_some_and(Value::is_array) {
+        step["content"] = Value::Array(Vec::new());
+    }
+    let content = step["content"].as_array_mut().expect("model output content was initialized");
+    if let Some(last) = content.last_mut()
+        && last.get("type").and_then(Value::as_str) == Some("text")
+        && let Some(previous) = last.get("text").and_then(Value::as_str)
+    {
+        let mut combined = previous.to_owned();
+        combined.push_str(text);
+        last["text"] = Value::String(combined);
+    } else {
+        content.push(json!({"type":"text","text":text}));
+    }
 }
 
 fn valid_model(model: &str) -> bool {
@@ -337,6 +685,77 @@ fn provider_error(status: u16, body: &[u8], api_key: &str) -> GeminiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn streaming_sse_reconstructs_history_and_emits_only_model_text() {
+        let mut decoder = SseDecoder::default();
+        let mut state = InteractionStream::default();
+        let mut visible = String::new();
+        let mut on_delta = |text: &str| visible.push_str(text);
+        let sse = concat!(
+            "event: step.start\\n",
+            "data: {\\"index\\":0,\\"step\\":{\\"type\\":\\"thought\\"},\\"event_type\\":\\"step.start\\"}\\n\\n",
+            "event: step.delta\\n",
+            "data: {\\"index\\":0,\\"delta\\":{\\"type\\":\\"thought_signature\\",\\"signature\\":\\"opaque\\"},\\"event_type\\":\\"step.delta\\"}\\n\\n",
+            "event: step.start\\n",
+            "data: {\\"index\\":1,\\"step\\":{\\"type\\":\\"model_output\\"},\\"event_type\\":\\"step.start\\"}\\n\\n",
+            "event: step.delta\\n",
+            "data: {\\"index\\":1,\\"delta\\":{\\"type\\":\\"text\\",\\"text\\":\\"Hello \\"},\\"event_type\\":\\"step.delta\\"}\\n\\n",
+            "event: step.delta\\n",
+            "data: {\\"index\\":1,\\"delta\\":{\\"type\\":\\"text\\",\\"text\\":\\"there.\\"},\\"event_type\\":\\"step.delta\\"}\\n\\n",
+            "event: interaction.completed\\n",
+            "data: {\\"interaction\\":{\\"status\\":\\"completed\\"},\\"event_type\\":\\"interaction.completed\\"}\\n\\n",
+            "event: done\\n",
+            "data: [DONE]\\n\\n"
+        );
+        for chunk in sse.as_bytes().chunks(7) {
+            decoder.feed(chunk, &mut state, "test-key", &mut on_delta).unwrap();
+        }
+        decoder.finish(&mut state, "test-key", &mut on_delta).unwrap();
+
+        assert!(state.completed);
+        assert!(!state.requires_action);
+        assert_eq!(visible, "Hello there.");
+        assert_eq!(state.visible_text, "Hello there.");
+        assert_eq!(
+            state.steps.get(&0).and_then(|step| step.get("signature")).and_then(Value::as_str),
+            Some("opaque")
+        );
+        assert_eq!(
+            visible_output(&state.steps.into_values().collect::<Vec<_>>()),
+            "Hello there."
+        );
+    }
+
+    #[test]
+    fn streaming_sse_rejects_incomplete_interactions_and_tool_requests() {
+        let mut decoder = SseDecoder::default();
+        let mut state = InteractionStream::default();
+        let mut no_delta = |_text: &str| {};
+        let function_call = concat!(
+            "event: step.start\\n",
+            "data: {\\"index\\":0,\\"step\\":{\\"type\\":\\"function_call\\"},\\"event_type\\":\\"step.start\\"}\\n\\n",
+            "event: interaction.completed\\n",
+            "data: {\\"interaction\\":{\\"status\\":\\"requires_action\\"},\\"event_type\\":\\"interaction.completed\\"}\\n\\n"
+        );
+        decoder
+            .feed(function_call.as_bytes(), &mut state, "test-key", &mut no_delta)
+            .unwrap();
+        decoder.finish(&mut state, "test-key", &mut no_delta).unwrap();
+        assert!(state.requires_action);
+        assert!(!state.completed);
+
+        let mut unfinished = InteractionStream::default();
+        let incomplete = concat!(
+            "event: step.start\\n",
+            "data: {\\"index\\":0,\\"step\\":{\\"type\\":\\"model_output\\"},\\"event_type\\":\\"step.start\\"}\\n\\n"
+        );
+        let mut decoder = SseDecoder::default();
+        decoder.feed(incomplete.as_bytes(), &mut unfinished, "test-key", &mut no_delta).unwrap();
+        decoder.finish(&mut unfinished, "test-key", &mut no_delta).unwrap();
+        assert!(!unfinished.completed);
+    }
 
     #[test]
     fn noxy_is_a_companion_not_a_task_assistant() {
