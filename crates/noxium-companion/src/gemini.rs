@@ -6,11 +6,11 @@
 use std::{fmt, time::Duration};
 
 use reqwest::{
-    header::{HeaderValue, CONTENT_TYPE},
+    header::{CONTENT_TYPE, HeaderValue},
     redirect::Policy,
     Client as HttpClient,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -136,6 +136,7 @@ impl GeminiClient {
             return Err(GeminiError::InvalidModel);
         }
 
+        let api_key = Zeroizing::new(normalized);
         let http = HttpClient::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(120))
@@ -143,11 +144,7 @@ impl GeminiClient {
             .user_agent(concat!("Noxium/", env!("CARGO_PKG_VERSION")))
             .build()?;
 
-        Ok(Self {
-            http,
-            api_key: Zeroizing::new(normalized),
-            model,
-        })
+        Ok(Self { http, api_key, model })
     }
 
     pub fn model(&self) -> &str {
@@ -160,9 +157,7 @@ impl GeminiClient {
     ) -> Result<GeminiSession, GeminiError> {
         if let Some(instruction) = system_instruction {
             if instruction.len() > MAX_SYSTEM_BYTES {
-                return Err(GeminiError::SystemInstructionTooLarge {
-                    limit: MAX_SYSTEM_BYTES,
-                });
+                return Err(GeminiError::SystemInstructionTooLarge { limit: MAX_SYSTEM_BYTES });
             }
         }
 
@@ -203,9 +198,7 @@ impl GeminiClient {
 
         let serialized = serde_json::to_vec(&body)?;
         if serialized.len() > MAX_HISTORY_BYTES {
-            return Err(GeminiError::ConversationHistoryTooLarge {
-                limit: MAX_HISTORY_BYTES,
-            });
+            return Err(GeminiError::ConversationHistoryTooLarge { limit: MAX_HISTORY_BYTES });
         }
 
         let mut key_header = HeaderValue::from_bytes(self.api_key.as_bytes())
@@ -226,9 +219,7 @@ impl GeminiClient {
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                return Err(GeminiError::ResponseTooLarge {
-                    limit: MAX_RESPONSE_BYTES,
-                });
+                return Err(GeminiError::ResponseTooLarge { limit: MAX_RESPONSE_BYTES });
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -238,10 +229,8 @@ impl GeminiClient {
         }
 
         let payload: Value = serde_json::from_slice(&bytes)?;
-        let steps = payload
-            .get("steps")
-            .and_then(Value::as_array)
-            .ok_or(GeminiError::EmptyOutput)?;
+        let steps =
+            payload.get("steps").and_then(Value::as_array).ok_or(GeminiError::EmptyOutput)?;
         let text = visible_output(steps);
         if text.trim().is_empty() {
             return Err(GeminiError::EmptyOutput);
@@ -250,9 +239,7 @@ impl GeminiClient {
         let mut next_history = input;
         next_history.extend(steps.iter().cloned());
         if serde_json::to_vec(&next_history)?.len() > MAX_HISTORY_BYTES {
-            return Err(GeminiError::ConversationHistoryTooLarge {
-                limit: MAX_HISTORY_BYTES,
-            });
+            return Err(GeminiError::ConversationHistoryTooLarge { limit: MAX_HISTORY_BYTES });
         }
 
         session.history = next_history;
@@ -275,9 +262,7 @@ fn validate_prompt(prompt: &str) -> Result<(), GeminiError> {
         return Err(GeminiError::EmptyPrompt);
     }
     if prompt.len() > MAX_PROMPT_BYTES {
-        return Err(GeminiError::PromptTooLarge {
-            limit: MAX_PROMPT_BYTES,
-        });
+        return Err(GeminiError::PromptTooLarge { limit: MAX_PROMPT_BYTES });
     }
     Ok(())
 }
@@ -307,17 +292,13 @@ fn visible_output(steps: &[Value]) -> String {
 fn provider_error(status: u16, body: &[u8], api_key: &str) -> GeminiError {
     let message = serde_json::from_slice::<Value>(body)
         .ok()
-        .and_then(|value| value.pointer("/error/message").and_then(Value::as_str).map(str::to_owned))
+        .and_then(|value| {
+            value.pointer("/error/message").and_then(Value::as_str).map(str::to_owned)
+        })
         .unwrap_or_else(|| "The Gemini provider returned an error.".to_owned());
-    let redacted = if api_key.is_empty() {
-        message
-    } else {
-        message.replace(api_key, "[REDACTED]")
-    };
-    GeminiError::Provider {
-        status,
-        message: redacted.chars().take(512).collect(),
-    }
+    let redacted =
+        if api_key.is_empty() { message } else { message.replace(api_key, "[REDACTED]") };
+    GeminiError::Provider { status, message: redacted.chars().take(512).collect() }
 }
 
 #[cfg(test)]
