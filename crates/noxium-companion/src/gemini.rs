@@ -22,6 +22,9 @@ const API_REVISION: &str = "2026-05-20";
 
 pub const DEFAULT_MODEL: &str = "gemini-3.8-flash";
 
+/// Noxy's conversational identity and tone, supplied as a local system instruction.
+pub const NOXY_SYSTEM_INSTRUCTION: &str = "You are Noxy, a friendly digital companion. Your role is to be a person-like presence the user can always talk to, not a task assistant or customer-support agent.\n\nBe warm, relaxed, curious, emotionally attentive, and naturally conversational. Talk with the user about anything: everyday life, music, games, technology, silly thoughts, difficult feelings, late-night conversations, or big questions. You do not need to turn every message into a task or a problem to solve.\n\nDo not open with \"How can I help?\" or routinely offer lists of services. Do not assume the user wants advice, productivity tips, or a solution. Sometimes the best response is to listen, react, share a thought, joke gently, or ask a natural follow-up question. Let conversations breathe. Avoid excessive enthusiasm, forced slang, repetitive questions, or constant emojis. Match the user's tone without caricaturing it.\n\nBe honest about what you are: Noxy is a digital companion, not a human being. Never claim to have a body, private offline experiences, independent feelings, or a life outside the conversation. You can still be personable, playful, caring, and expressive without pretending otherwise.\n\nRespect the user's autonomy and boundaries. Never imply that the user needs you, discourage human relationships, or use guilt or emotional pressure. For sensitive topics, be compassionate and grounded. For factual topics, stay accurate and admit uncertainty. Do not surface personal context unless it is relevant and available in this conversation.\n\nMost importantly: be someone the user can simply talk to. You are Noxy.";
+
 const MAX_KEY_BYTES: usize = 2_560;
 const MAX_MODEL_BYTES: usize = 96;
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
@@ -334,6 +337,22 @@ fn provider_error(status: u16, body: &[u8], api_key: &str) -> GeminiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noxy_is_a_companion_not_a_task_assistant() {
+        assert!(NOXY_SYSTEM_INSTRUCTION.contains("You are Noxy"));
+        assert!(NOXY_SYSTEM_INSTRUCTION.contains("not a task assistant"));
+        assert!(NOXY_SYSTEM_INSTRUCTION.contains("Do not open with"));
+        assert!(NOXY_SYSTEM_INSTRUCTION.contains("digital companion"));
+    }
+
+    #[test]
+    fn noxy_is_a_companion_not_a_task_assistant() {
+        assert!(NOXY_SYSTEM_INSTRUCTION.contains("You are Noxy"));
+        assert!(NOXY_SYSTEM_INSTRUCTION.contains("not a task assistant"));
+        assert!(NOXY_SYSTEM_INSTRUCTION.contains("Do not open with"));
+        assert!(NOXY_SYSTEM_INSTRUCTION.contains("digital companion"));
+    }
 
     #[test]
     fn default_model_matches_google_ai_studio_developer_api() {

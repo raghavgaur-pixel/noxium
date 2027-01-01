@@ -6,11 +6,14 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::PathBuf,
     ptr,
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
     thread,
 };
 
-use noxium_companion::{GeminiClient, GeminiError};
+use noxium_companion::{GeminiClient, GeminiError, NOXY_SYSTEM_INSTRUCTION};
 use noxium_core::{
     config::AppConfig,
     secrets::{SecretStore, WindowsCredentialStore},
@@ -20,19 +23,19 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen,
-        CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DeleteObject, EndPaint, FF_DONTCARE,
+        CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DeleteObject, Ellipse, EndPaint, FF_DONTCARE,
         FW_BOLD, FW_NORMAL, FillRect, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-        RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+        LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::Input::KeyboardAndMouse::EnableWindow,
     UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
         GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW,
-        LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW,
-        SetWindowTextW, ShowWindow, TranslateMessage, WM_COMMAND, WM_CREATE, WM_DESTROY,
-        WM_ERASEBKGND, WM_LBUTTONUP, WM_PAINT, WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD,
-        WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+        KillTimer, LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
+        SetTimer, SetWindowTextW, ShowWindow, TranslateMessage, WM_COMMAND, WM_CREATE, WM_DESTROY,
+        WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW,
+        WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
     },
 };
 use zeroize::Zeroizing;
@@ -44,10 +47,64 @@ const GEMINI_KEY_EDIT_ID: u16 = 2_001;
 const GEMINI_VALIDATE_BUTTON_ID: u16 = 2_002;
 const GEMINI_REMOVE_BUTTON_ID: u16 = 2_003;
 const WM_APP_GEMINI_VALIDATION: u32 = 0x8001;
+const WM_APP_NOXY_REPLY: u32 = 0x8002;
+const CHAT_HISTORY_ID: u16 = 2_004;
+const CHAT_INPUT_ID: u16 = 2_005;
+const CHAT_SEND_ID: u16 = 2_006;
+const CHAT_CLEAR_ID: u16 = 2_007;
+const TIMER_EYE_ANIMATION: usize = 1;
+const TIMER_EYE_BLINK: usize = 2;
+const TIMER_MOOD_RESET: usize = 3;
+const PENDING_REPLY: &str = "Noxy is thinking...";
 
 static APP_CONFIG: OnceLock<Mutex<AppConfig>> = OnceLock::new();
 static CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static STATUS: OnceLock<Mutex<String>> = OnceLock::new();
+static CHAT_LOG: OnceLock<Mutex<String>> = OnceLock::new();
+static NOXY_SESSION: OnceLock<Mutex<Option<noxium_companion::GeminiSession>>> = OnceLock::new();
+static COMPANION_READY: AtomicBool = AtomicBool::new(false);
+static COMPANION_VIEW: AtomicBool = AtomicBool::new(false);
+static NOXY_BUSY: AtomicBool = AtomicBool::new(false);
+static NOXY_EYES: OnceLock<Mutex<NoxyEyes>> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoxyMood {
+    Idle,
+    Focused,
+    Thinking,
+    Speaking,
+    Concerned,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NoxyEyes {
+    pupil_x: i32,
+    pupil_y: i32,
+    target_x: i32,
+    target_y: i32,
+    blink_step: u8,
+    mood: NoxyMood,
+}
+
+impl Default for NoxyEyes {
+    fn default() -> Self {
+        Self {
+            pupil_x: 0,
+            pupil_y: 0,
+            target_x: 0,
+            target_y: 0,
+            blink_step: 0,
+            mood: NoxyMood::Idle,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoxyFailure {
+    MissingKey,
+    InvalidKey,
+    Connection,
+}
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     initialize_config()?;
@@ -96,6 +153,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
         create_companion_controls(hwnd, instance);
         layout_companion_controls(hwnd);
+        SetTimer(hwnd, TIMER_EYE_BLINK, 4_300, None);
         ShowWindow(hwnd, SW_SHOW);
 
         let mut message: MSG = mem::zeroed();
@@ -157,7 +215,21 @@ unsafe extern "system" fn window_proc(
             let packed = lparam as u32;
             let x = (packed & 0xFFFF) as u16 as i16 as i32;
             let y = ((packed >> 16) & 0xFFFF) as u16 as i16 as i32;
-            if point_in_game_button(x, y) {
+            if x >= 18 && x <= 206 && y >= 212 && y <= 250 {
+                COMPANION_VIEW.store(true, Ordering::Relaxed);
+                unsafe {
+                    layout_companion_controls(hwnd);
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
+                0
+            } else if x >= 18 && x <= 206 && y >= 116 && y <= 154 {
+                COMPANION_VIEW.store(false, Ordering::Relaxed);
+                unsafe {
+                    layout_companion_controls(hwnd);
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
+                0
+            } else if !COMPANION_VIEW.load(Ordering::Relaxed) && point_in_game_button(x, y) {
                 toggle_game_mode();
                 unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 0
@@ -180,49 +252,51 @@ unsafe fn create_companion_controls(
     let edit_class = wide("EDIT");
     let button_class = wide("BUTTON");
     let empty = wide("");
+
     unsafe {
         CreateWindowExW(
-            0,
-            edit_class.as_ptr(),
-            empty.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | 0x20 | 0x80,
-            0,
-            0,
-            10,
-            10,
-            hwnd,
-            GEMINI_KEY_EDIT_ID as usize as _,
-            instance,
-            ptr::null(),
+            0, edit_class.as_ptr(), empty.as_ptr(),
+            WS_CHILD | WS_BORDER | WS_TABSTOP | 0x20 | 0x80,
+            0, 0, 10, 10, hwnd, GEMINI_KEY_EDIT_ID as usize as _, instance, ptr::null(),
         );
         CreateWindowExW(
-            0,
-            button_class.as_ptr(),
-            wide("VALIDATE & SAVE").as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            0,
-            0,
-            10,
-            10,
-            hwnd,
-            GEMINI_VALIDATE_BUTTON_ID as usize as _,
-            instance,
-            ptr::null(),
+            0, button_class.as_ptr(), wide("VALIDATE & SAVE").as_ptr(),
+            WS_CHILD | WS_TABSTOP,
+            0, 0, 10, 10, hwnd, GEMINI_VALIDATE_BUTTON_ID as usize as _, instance, ptr::null(),
         );
         CreateWindowExW(
-            0,
-            button_class.as_ptr(),
-            wide("REMOVE KEY").as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            0,
-            0,
-            10,
-            10,
-            hwnd,
-            GEMINI_REMOVE_BUTTON_ID as usize as _,
-            instance,
-            ptr::null(),
+            0, button_class.as_ptr(), wide("REMOVE KEY").as_ptr(),
+            WS_CHILD | WS_TABSTOP,
+            0, 0, 10, 10, hwnd, GEMINI_REMOVE_BUTTON_ID as usize as _, instance, ptr::null(),
         );
+        CreateWindowExW(
+            0, edit_class.as_ptr(), empty.as_ptr(),
+            WS_CHILD | WS_BORDER | 0x0004 | 0x0040 | 0x0800 | 0x00200000,
+            0, 0, 10, 10, hwnd, CHAT_HISTORY_ID as usize as _, instance, ptr::null(),
+        );
+        CreateWindowExW(
+            0, edit_class.as_ptr(), empty.as_ptr(),
+            WS_CHILD | WS_BORDER | WS_TABSTOP | 0x0080,
+            0, 0, 10, 10, hwnd, CHAT_INPUT_ID as usize as _, instance, ptr::null(),
+        );
+        CreateWindowExW(
+            0, button_class.as_ptr(), wide("SEND").as_ptr(),
+            WS_CHILD | WS_TABSTOP,
+            0, 0, 10, 10, hwnd, CHAT_SEND_ID as usize as _, instance, ptr::null(),
+        );
+        CreateWindowExW(
+            0, button_class.as_ptr(), wide("CLEAR").as_ptr(),
+            WS_CHILD | WS_TABSTOP,
+            0, 0, 10, 10, hwnd, CHAT_CLEAR_ID as usize as _, instance, ptr::null(),
+        );
+    }
+    layout_companion_controls(hwnd);
+}
+
+unsafe fn show_child(hwnd: HWND, id: u16, visible: bool) {
+    let control = unsafe { GetDlgItem(hwnd, id as i32) };
+    if !control.is_null() {
+        unsafe { ShowWindow(control, if visible { SW_SHOW } else { SW_HIDE }) };
     }
 }
 
@@ -232,27 +306,61 @@ unsafe fn layout_companion_controls(hwnd: HWND) {
     let width = client.right - client.left;
     let content_left = 264;
     let content_right = width - 40;
-    let gap = 18;
-    let available = (content_right - content_left - gap).max(300);
-    let left_width = available * 56 / 100;
-    let companion_left = content_left + left_width + gap;
-    let input_x = companion_left + 22;
-    let inner_width = (content_right - input_x - 22).max(220);
-    let button_gap = 10;
-    let button_width = (inner_width - button_gap) / 2;
+    let companion_view = COMPANION_VIEW.load(Ordering::Relaxed);
+    let connected = COMPANION_READY.load(Ordering::Relaxed);
+    let ids = [
+        GEMINI_KEY_EDIT_ID,
+        GEMINI_VALIDATE_BUTTON_ID,
+        GEMINI_REMOVE_BUTTON_ID,
+        CHAT_HISTORY_ID,
+        CHAT_INPUT_ID,
+        CHAT_SEND_ID,
+        CHAT_CLEAR_ID,
+    ];
 
-    unsafe {
-        let edit = GetDlgItem(hwnd, GEMINI_KEY_EDIT_ID as i32);
-        let validate = GetDlgItem(hwnd, GEMINI_VALIDATE_BUTTON_ID as i32);
-        let remove = GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32);
-        if !edit.is_null() {
-            MoveWindow(edit, input_x, 478, inner_width, 27, 1);
+    for id in ids {
+        let visible = companion_view
+            && if connected {
+                matches!(id, GEMINI_REMOVE_BUTTON_ID | CHAT_HISTORY_ID | CHAT_INPUT_ID | CHAT_SEND_ID | CHAT_CLEAR_ID)
+            } else {
+                matches!(id, GEMINI_KEY_EDIT_ID | GEMINI_VALIDATE_BUTTON_ID)
+            };
+        unsafe { show_child(hwnd, id, visible) };
+    }
+
+    if !companion_view {
+        return;
+    }
+
+    if connected {
+        let log = unsafe { GetDlgItem(hwnd, CHAT_HISTORY_ID as i32) };
+        let input = unsafe { GetDlgItem(hwnd, CHAT_INPUT_ID as i32) };
+        let send = unsafe { GetDlgItem(hwnd, CHAT_SEND_ID as i32) };
+        let clear = unsafe { GetDlgItem(hwnd, CHAT_CLEAR_ID as i32) };
+        let remove = unsafe { GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32) };
+        if !log.is_null() {
+            unsafe { MoveWindow(log, content_left + 28, 452, content_right - content_left - 56, 220, 1) };
         }
-        if !validate.is_null() {
-            MoveWindow(validate, input_x, 511, button_width, 30, 1);
+        if !input.is_null() {
+            unsafe { MoveWindow(input, content_left + 28, 688, content_right - content_left - 210, 38, 1) };
+        }
+        if !send.is_null() {
+            unsafe { MoveWindow(send, content_right - 164, 688, 92, 38, 1) };
+        }
+        if !clear.is_null() {
+            unsafe { MoveWindow(clear, content_right - 64, 402, 52, 28, 1) };
         }
         if !remove.is_null() {
-            MoveWindow(remove, input_x + button_width + button_gap, 511, button_width, 30, 1);
+            unsafe { MoveWindow(remove, content_right - 140, 152, 116, 28, 1) };
+        }
+    } else {
+        let key = unsafe { GetDlgItem(hwnd, GEMINI_KEY_EDIT_ID as i32) };
+        let validate = unsafe { GetDlgItem(hwnd, GEMINI_VALIDATE_BUTTON_ID as i32) };
+        if !key.is_null() {
+            unsafe { MoveWindow(key, content_left + 190, 642, 440, 38, 1) };
+        }
+        if !validate.is_null() {
+            unsafe { MoveWindow(validate, content_left + 642, 642, 170, 38, 1) };
         }
     }
 }
@@ -352,13 +460,492 @@ fn remove_gemini_key(hwnd: HWND) {
         Ok(()) => "GEMINI KEY REMOVED FROM WINDOWS CREDENTIAL MANAGER",
         Err(_) => "COULD NOT REMOVE GEMINI KEY",
     };
+    COMPANION_READY.store(false, Ordering::Relaxed);
+    NOXY_BUSY.store(false, Ordering::Relaxed);
+    if let Some(session) = NOXY_SESSION.get()
+        && let Ok(mut session) = session.lock()
+    {
+        *session = None;
+    }
+    set_chat_log("");
     set_status_and_redraw(hwnd, message);
+    unsafe { layout_companion_controls(hwnd) };
 
     let edit = unsafe { GetDlgItem(hwnd, GEMINI_KEY_EDIT_ID as i32) };
     if !edit.is_null() {
         unsafe { SetWindowTextW(edit, wide("").as_ptr()) };
     }
     unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+}
+
+fn noxy_chat_log() -> &'static Mutex<String> {
+    CHAT_LOG.get().expect("Noxy chat log is initialized before the window opens")
+}
+
+fn current_chat_log() -> String {
+    noxy_chat_log().lock().map(|value| value.clone()).unwrap_or_default()
+}
+
+fn set_chat_log(value: &str) {
+    if let Ok(mut log) = noxy_chat_log().lock() {
+        *log = value.to_owned();
+    }
+}
+
+unsafe fn refresh_chat_control(hwnd: HWND) {
+    let control = unsafe { GetDlgItem(hwnd, CHAT_HISTORY_ID as i32) };
+    if !control.is_null() {
+        unsafe { SetWindowTextW(control, wide(&current_chat_log()).as_ptr()) };
+    }
+}
+
+fn trim_chat_log(log: &mut String) {
+    const MAX_CHAT_BYTES: usize = 48 * 1024;
+    if log.len() > MAX_CHAT_BYTES {
+        let mut cut = log.len() - 40 * 1024;
+        while !log.is_char_boundary(cut) {
+            cut += 1;
+        }
+        log.replace_range(..cut, "Earlier conversation hidden to keep Noxy light.\r\n\r\n");
+    }
+}
+
+fn append_pending_message(prompt: &str) {
+    if let Ok(mut log) = noxy_chat_log().lock() {
+        if !log.is_empty() {
+            log.push_str("\r\n");
+        }
+        log.push_str("You: ");
+        log.push_str(prompt.trim());
+        log.push_str("\r\n\r\nNoxy: ");
+        log.push_str(PENDING_REPLY);
+        log.push_str("\r\n\r\n");
+        trim_chat_log(&mut log);
+    }
+}
+
+fn finish_pending_message(reply: &str) {
+    if let Ok(mut log) = noxy_chat_log().lock() {
+        if let Some(index) = log.rfind(PENDING_REPLY) {
+            log.replace_range(index..index + PENDING_REPLY.len(), reply);
+        } else {
+            log.push_str("\r\nNoxy: ");
+            log.push_str(reply);
+            log.push_str("\r\n");
+        }
+        trim_chat_log(&mut log);
+    }
+}
+
+fn connect_and_talk_to_noxy(prompt: &str) -> Result<String, NoxyFailure> {
+    let api_key = WindowsCredentialStore
+        .read_gemini_key()
+        .map_err(|_| NoxyFailure::MissingKey)?
+        .ok_or(NoxyFailure::MissingKey)?;
+    let client = GeminiClient::new(api_key).map_err(|_| NoxyFailure::InvalidKey)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| NoxyFailure::Connection)?;
+
+    let session_lock = NOXY_SESSION.get().ok_or(NoxyFailure::Connection)?;
+    let mut session = session_lock.lock().map_err(|_| NoxyFailure::Connection)?;
+    if session.is_none() {
+        *session = Some(
+            client
+                .new_session(Some(NOXY_SYSTEM_INSTRUCTION))
+                .map_err(|_| NoxyFailure::Connection)?,
+        );
+    }
+    let session = session.as_mut().ok_or(NoxyFailure::Connection)?;
+    runtime
+        .block_on(client.send(session, prompt))
+        .map(|reply| reply.text)
+        .map_err(|error| match error {
+            GeminiError::Provider { status: 401, .. }
+            | GeminiError::InvalidApiKey
+            | GeminiError::MissingApiKey => NoxyFailure::InvalidKey,
+            _ => NoxyFailure::Connection,
+        })
+}
+
+fn send_noxy_message(hwnd: HWND) {
+    if !COMPANION_READY.load(Ordering::Relaxed) {
+        set_status_and_redraw(hwnd, "LET'S CONNECT NOXY FIRST");
+        return;
+    }
+    if NOXY_BUSY.swap(true, Ordering::Relaxed) {
+        return;
+    }
+
+    let input = unsafe { GetDlgItem(hwnd, CHAT_INPUT_ID as i32) };
+    if input.is_null() {
+        NOXY_BUSY.store(false, Ordering::Relaxed);
+        return;
+    }
+    let length = unsafe { GetWindowTextLengthW(input) };
+    if length <= 0 {
+        NOXY_BUSY.store(false, Ordering::Relaxed);
+        return;
+    }
+    let mut buffer = vec![0u16; length as usize + 1];
+    let copied = unsafe { GetWindowTextW(input, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if copied <= 0 {
+        buffer.fill(0);
+        NOXY_BUSY.store(false, Ordering::Relaxed);
+        return;
+    }
+    let prompt = String::from_utf16_lossy(&buffer[..copied as usize]);
+    buffer.fill(0);
+    if prompt.trim().is_empty() {
+        NOXY_BUSY.store(false, Ordering::Relaxed);
+        return;
+    }
+
+    append_pending_message(&prompt);
+    unsafe {
+        SetWindowTextW(input, wide("").as_ptr());
+        EnableWindow(GetDlgItem(hwnd, CHAT_SEND_ID as i32), 0);
+        refresh_chat_control(hwnd);
+    }
+    set_status_and_redraw(hwnd, "NOXY IS THINKING...");
+    set_noxy_mood(hwnd, NoxyMood::Thinking);
+
+    let window_handle = hwnd as isize;
+    let worker = thread::Builder::new()
+        .name("noxium-noxy-conversation".to_owned())
+        .spawn(move || {
+            let result = connect_and_talk_to_noxy(&prompt);
+            let invalid_key = matches!(result, Err(NoxyFailure::InvalidKey));
+            let response = match result {
+                Ok(reply) => {
+                    set_status("NOXY IS HERE");
+                    reply
+                }
+                Err(NoxyFailure::MissingKey) => {
+                    COMPANION_READY.store(false, Ordering::Relaxed);
+                    "I can't find our saved connection right now. Let's reconnect when you're ready.".to_owned()
+                }
+                Err(NoxyFailure::InvalidKey) => {
+                    let _ = WindowsCredentialStore.delete_gemini_key();
+                    COMPANION_READY.store(false, Ordering::Relaxed);
+                    "Looks like my connection key stopped working. Let's set it up again together.".to_owned()
+                }
+                Err(NoxyFailure::Connection) => {
+                    "Hmm, I lost my train of thought for a second. Could you send that again?".to_owned()
+                }
+            };
+            finish_pending_message(&response);
+            NOXY_BUSY.store(false, Ordering::Relaxed);
+            let window = window_handle as HWND;
+            unsafe {
+                PostMessageW(window, WM_APP_NOXY_REPLY, usize::from(invalid_key), 0);
+            }
+        });
+
+    if worker.is_err() {
+        NOXY_BUSY.store(false, Ordering::Relaxed);
+        finish_pending_message("I couldn't start my connection just now. Try me again in a moment.");
+        unsafe {
+            EnableWindow(GetDlgItem(hwnd, CHAT_SEND_ID as i32), 1);
+            refresh_chat_control(hwnd);
+        }
+        set_noxy_mood(hwnd, NoxyMood::Concerned);
+    }
+}
+
+fn clear_noxy_conversation(hwnd: HWND) {
+    if NOXY_BUSY.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(session) = NOXY_SESSION.get()
+        && let Ok(mut session) = session.lock()
+    {
+        *session = None;
+    }
+    set_chat_log("Noxy: Fresh page. I'm here with you. What's on your mind?");
+    unsafe { refresh_chat_control(hwnd) };
+    set_noxy_mood(hwnd, NoxyMood::Speaking);
+    set_status_and_redraw(hwnd, "A FRESH CONVERSATION WITH NOXY");
+}
+
+fn set_noxy_mood(hwnd: HWND, mood: NoxyMood) {
+    if let Some(eyes) = NOXY_EYES.get()
+        && let Ok(mut eyes) = eyes.lock()
+    {
+        eyes.mood = mood;
+        match mood {
+            NoxyMood::Thinking => {
+                eyes.target_y = -7;
+            }
+            NoxyMood::Speaking => {
+                eyes.target_y = 1;
+            }
+            NoxyMood::Focused => {
+                eyes.target_y = 4;
+            }
+            NoxyMood::Concerned => {
+                eyes.target_x = -5;
+                eyes.target_y = 2;
+            }
+            NoxyMood::Idle => {
+                eyes.target_x = 0;
+                eyes.target_y = 0;
+            }
+        }
+    }
+    unsafe {
+        SetTimer(hwnd, TIMER_MOOD_RESET, if mood == NoxyMood::Speaking { 1_600 } else { 2_600 }, None);
+        SetTimer(hwnd, TIMER_EYE_ANIMATION, 32, None);
+        InvalidateRect(hwnd, ptr::null(), 0);
+    }
+}
+
+fn update_noxy_gaze(hwnd: HWND, x: i32, y: i32) {
+    if let Some(eyes) = NOXY_EYES.get()
+        && let Ok(mut eyes) = eyes.lock()
+    {
+        if !matches!(eyes.mood, NoxyMood::Thinking) {
+            eyes.target_x = ((x - 944) / 24).clamp(-12, 12);
+            eyes.target_y = ((y - 235) / 24).clamp(-7, 7);
+        }
+    }
+    unsafe { SetTimer(hwnd, TIMER_EYE_ANIMATION, 32, None) };
+}
+
+fn handle_noxy_timer(hwnd: HWND, timer_id: usize) {
+    match timer_id {
+        TIMER_EYE_BLINK => {
+            if let Some(eyes) = NOXY_EYES.get()
+                && let Ok(mut eyes) = eyes.lock()
+            {
+                eyes.blink_step = 1;
+            }
+            unsafe { SetTimer(hwnd, TIMER_EYE_ANIMATION, 32, None) };
+        }
+        TIMER_EYE_ANIMATION => {
+            let mut keep_animating = false;
+            if let Some(eyes) = NOXY_EYES.get()
+                && let Ok(mut eyes) = eyes.lock()
+            {
+                eyes.pupil_x += (eyes.target_x - eyes.pupil_x) / 2;
+                eyes.pupil_y += (eyes.target_y - eyes.pupil_y) / 2;
+                if (eyes.target_x - eyes.pupil_x).abs() > 1 {
+                    keep_animating = true;
+                } else {
+                    eyes.pupil_x = eyes.target_x;
+                }
+                if (eyes.target_y - eyes.pupil_y).abs() > 1 {
+                    keep_animating = true;
+                } else {
+                    eyes.pupil_y = eyes.target_y;
+                }
+                if eyes.blink_step > 0 {
+                    eyes.blink_step += 1;
+                    if eyes.blink_step > 8 {
+                        eyes.blink_step = 0;
+                    } else {
+                        keep_animating = true;
+                    }
+                }
+            }
+            if !keep_animating {
+                unsafe { KillTimer(hwnd, TIMER_EYE_ANIMATION) };
+            }
+            unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+        }
+        TIMER_MOOD_RESET => {
+            unsafe { KillTimer(hwnd, TIMER_MOOD_RESET) };
+            if let Some(eyes) = NOXY_EYES.get()
+                && let Ok(mut eyes) = eyes.lock()
+            {
+                eyes.mood = NoxyMood::Idle;
+                eyes.target_x = 0;
+                eyes.target_y = 0;
+            }
+            unsafe {
+                SetTimer(hwnd, TIMER_EYE_ANIMATION, 32, None);
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
+        }
+        _ => {}
+    }
+}
+
+unsafe fn draw_noxy_eye(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    center_x: i32,
+    center_y: i32,
+    pupil_x: i32,
+    pupil_y: i32,
+    blink_amount: i32,
+    background: u32,
+) {
+    let white = unsafe { CreateSolidBrush(color(244, 242, 247)) };
+    let outline = unsafe { CreatePen(PS_SOLID, 2, color(115, 96, 121)) };
+    let old_brush = unsafe { SelectObject(hdc, white) };
+    let old_pen = unsafe { SelectObject(hdc, outline) };
+    unsafe {
+        Ellipse(hdc, center_x - 43, center_y - 29, center_x + 43, center_y + 29);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        DeleteObject(white);
+        DeleteObject(outline);
+    }
+
+    let iris = unsafe { CreateSolidBrush(color(30, 20, 37)) };
+    let iris_pen = unsafe { CreatePen(PS_SOLID, 2, color(255, 20, 94)) };
+    let old_iris = unsafe { SelectObject(hdc, iris) };
+    let old_iris_pen = unsafe { SelectObject(hdc, iris_pen) };
+    let px = center_x + pupil_x;
+    let py = center_y + pupil_y;
+    unsafe {
+        Ellipse(hdc, px - 18, py - 20, px + 18, py + 20);
+        SelectObject(hdc, old_iris);
+        SelectObject(hdc, old_iris_pen);
+        DeleteObject(iris);
+        DeleteObject(iris_pen);
+    }
+
+    let glint = unsafe { CreateSolidBrush(color(255, 255, 255)) };
+    let old_glint = unsafe { SelectObject(hdc, glint) };
+    unsafe {
+        Ellipse(hdc, px - 8, py - 11, px - 1, py - 4);
+        SelectObject(hdc, old_glint);
+        DeleteObject(glint);
+    }
+
+    if blink_amount > 0 {
+        let lid = unsafe { CreateSolidBrush(background) };
+        let old_lid = unsafe { SelectObject(hdc, lid) };
+        let cover_height = 56 * blink_amount / 100;
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::Rectangle(
+                hdc,
+                center_x - 45,
+                center_y - 31,
+                center_x + 45,
+                center_y - 31 + cover_height,
+            );
+            SelectObject(hdc, old_lid);
+            DeleteObject(lid);
+        }
+    }
+}
+
+unsafe fn draw_noxy_face(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    eyes: NoxyEyes,
+) {
+    let panel = RECT { left: 780, top: 145, right: 1110, bottom: 355 };
+    round_panel(hdc, &panel, color(14, 13, 19), color(83, 33, 58));
+
+    let blink_amount = if eyes.blink_step == 0 {
+        0
+    } else if eyes.blink_step <= 4 {
+        i32::from(eyes.blink_step) * 25
+    } else {
+        i32::from(8 - eyes.blink_step) * 25
+    };
+
+    let brow_color = match eyes.mood {
+        NoxyMood::Concerned => color(255, 132, 158),
+        NoxyMood::Thinking => color(255, 20, 94),
+        _ => color(207, 186, 207),
+    };
+    let brow = unsafe { CreatePen(PS_SOLID, 4, brow_color) };
+    let old_brow = unsafe { SelectObject(hdc, brow) };
+    unsafe {
+        MoveToEx(hdc, 850, 185, ptr::null_mut());
+        LineTo(hdc, 920, if eyes.mood == NoxyMood::Concerned { 177 } else { 181 });
+        MoveToEx(hdc, 970, if eyes.mood == NoxyMood::Concerned { 177 } else { 181 }, ptr::null_mut());
+        LineTo(hdc, 1040, 185);
+        SelectObject(hdc, old_brow);
+        DeleteObject(brow);
+    }
+
+    unsafe {
+        draw_noxy_eye(hdc, 890, 235, eyes.pupil_x, eyes.pupil_y, blink_amount, color(14, 13, 19));
+        draw_noxy_eye(hdc, 1000, 235, eyes.pupil_x, eyes.pupil_y, blink_amount, color(14, 13, 19));
+    }
+
+    let mood_label = match eyes.mood {
+        NoxyMood::Idle => "JUST HANGING OUT",
+        NoxyMood::Focused => "I'M LISTENING",
+        NoxyMood::Thinking => "THINKING...",
+        NoxyMood::Speaking => "TALKING WITH YOU",
+        NoxyMood::Concerned => "OOPS. ONE SEC.",
+    };
+    draw_text(hdc, 865, 310, mood_label, 8, FW_BOLD, color(255, 20, 94));
+}
+
+unsafe fn paint_noxy_dashboard(hwnd: HWND) {
+    let mut paint: PAINTSTRUCT = unsafe { mem::zeroed() };
+    let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
+    if hdc.is_null() {
+        return;
+    }
+    let mut client: RECT = unsafe { mem::zeroed() };
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let width = client.right - client.left;
+    let height = client.bottom - client.top;
+    let right = width - 40;
+
+    fill_rect(hdc, &client, color(8, 8, 12));
+    let sidebar = RECT { left: 0, top: 0, right: 224, bottom: height };
+    fill_rect(hdc, &sidebar, color(12, 12, 16));
+    draw_text(hdc, 30, 30, "NOXIUM", 24, FW_BOLD, color(245, 245, 248));
+    draw_text(hdc, 31, 62, "DESKTOP / CONTROL", 9, FW_BOLD, color(255, 20, 94));
+    draw_nav_item(hdc, 18, 116, "Overview", false);
+    draw_nav_item(hdc, 18, 164, "Gaming", false);
+    draw_nav_item(hdc, 18, 212, "Noxy", true);
+    draw_nav_item(hdc, 18, 260, "Integrations", false);
+    draw_nav_item(hdc, 18, 308, "Preferences", false);
+
+    draw_text(hdc, 264, 40, "YOUR LITTLE CORNER OF THE DESKTOP.", 10, FW_BOLD, color(255, 20, 94));
+    draw_text(hdc, 264, 67, "Meet Noxy.", 32, FW_BOLD, color(245, 245, 248));
+    draw_text(hdc, 264, 111, "No agenda. No productivity lecture. Just a conversation.", 12, FW_NORMAL, color(154, 150, 164));
+
+    let hero = RECT { left: 264, top: 140, right, bottom: 365 };
+    round_panel(hdc, &hero, color(18, 17, 24), color(48, 35, 51));
+    draw_text(hdc, 300, 190, "A FRIENDLY FACE, ALWAYS AROUND.", 10, FW_BOLD, color(255, 20, 94));
+    draw_text(hdc, 300, 226, "Talk about anything.", 25, FW_BOLD, color(245, 245, 248));
+    draw_text(hdc, 300, 266, "The serious stuff, the silly stuff, or absolutely nothing in particular.", 11, FW_NORMAL, color(158, 154, 168));
+    draw_text(hdc, 300, 292, "Noxy is here to listen, react, wonder, and chat.", 11, FW_NORMAL, color(158, 154, 168));
+
+    let eyes = NOXY_EYES.get().and_then(|state| state.lock().ok().map(|state| *state)).unwrap_or_default();
+    unsafe { draw_noxy_face(hdc, eyes) };
+
+    let chat_panel = RECT { left: 264, top: 388, right, bottom: height - 38 };
+    round_panel(hdc, &chat_panel, color(15, 15, 21), color(42, 35, 46));
+    draw_text(hdc, 292, 410, "THE CONVERSATION", 9, FW_BOLD, color(255, 20, 94));
+    draw_text(
+        hdc,
+        292,
+        430,
+        if COMPANION_READY.load(Ordering::Relaxed) {
+            "Say whatever's on your mind."
+        } else {
+            "Connect your Google AI Studio key and we'll say hello."
+        },
+        10,
+        FW_NORMAL,
+        color(145, 145, 158),
+    );
+    if !COMPANION_READY.load(Ordering::Relaxed) {
+        draw_text(hdc, 292, 610, "YOUR KEY STAYS ON THIS DEVICE IN WINDOWS CREDENTIAL MANAGER.", 8, FW_BOLD, color(121, 115, 133));
+    }
+    draw_text(
+        hdc,
+        292,
+        height - 18,
+        &current_status(),
+        8,
+        FW_NORMAL,
+        color(114, 110, 126),
+    );
+
+    unsafe { EndPaint(hwnd, &paint) };
 }
 
 fn initialize_config() -> Result<(), Box<dyn std::error::Error>> {
@@ -380,6 +967,24 @@ fn initialize_config() -> Result<(), Box<dyn std::error::Error>> {
     STATUS
         .set(Mutex::new("READY / LOCAL CONFIGURATION".to_owned()))
         .map_err(|_| io::Error::other("application status was initialized more than once"))?;
+    CHAT_LOG
+        .set(Mutex::new(String::new()))
+        .map_err(|_| io::Error::other("Noxy chat log was initialized more than once"))?;
+    NOXY_SESSION
+        .set(Mutex::new(None))
+        .map_err(|_| io::Error::other("Noxy session was initialized more than once"))?;
+    NOXY_EYES
+        .set(Mutex::new(NoxyEyes::default()))
+        .map_err(|_| io::Error::other("Noxy eyes were initialized more than once"))?;
+
+    let has_key = WindowsCredentialStore.read_gemini_key().ok().flatten().is_some();
+    COMPANION_READY.store(has_key, Ordering::Relaxed);
+    if has_key {
+        set_chat_log("Noxy: Hey. Good to see you. No agenda today — what's on your mind?");
+        set_status("NOXY IS HERE WHEN YOU ARE");
+    } else {
+        set_status("NOXY IS WAITING TO MEET YOU");
+    }
 
     Ok(())
 }
@@ -466,7 +1071,7 @@ unsafe fn paint_dashboard(hwnd: HWND) {
 
     draw_nav_item(hdc, 18, 116, "Overview", true);
     draw_nav_item(hdc, 18, 164, "Gaming", false);
-    draw_nav_item(hdc, 18, 212, "Companion", false);
+    draw_nav_item(hdc, 18, 212, "Noxy", false);
     draw_nav_item(hdc, 18, 260, "Integrations", false);
     draw_nav_item(hdc, 18, 308, "Preferences", false);
 
@@ -594,7 +1199,7 @@ unsafe fn paint_dashboard(hwnd: HWND) {
         hdc,
         companion.left + 22,
         companion.top + 58,
-        "A little more intelligence.",
+        "A friend to talk to.",
         17,
         FW_BOLD,
         color(245, 245, 248),
@@ -603,7 +1208,7 @@ unsafe fn paint_dashboard(hwnd: HWND) {
         hdc,
         companion.left + 22,
         companion.top + 96,
-        "Paste your Google AI Studio API key below.",
+        "Meet Noxy. Your new desktop companion.",
         10,
         FW_NORMAL,
         color(145, 145, 158),
@@ -612,7 +1217,7 @@ unsafe fn paint_dashboard(hwnd: HWND) {
         hdc,
         companion.left + 22,
         companion.top + 120,
-        "KEY IS MASKED / SAVED IN WINDOWS CREDENTIAL MANAGER",
+        "TAP NOXY IN THE SIDEBAR TO SAY HELLO",
         7,
         FW_BOLD,
         color(111, 111, 126),

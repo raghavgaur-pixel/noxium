@@ -1,6 +1,6 @@
 # AI Companion
 
-Noxium's first AI provider uses a user-supplied Google AI Studio Gemini Developer API key.
+Noxy is Noxium's friendly digital companion. He is designed for open-ended conversation, not as a task assistant or customer-support bot. His conversational identity is supplied as a local system instruction, and a user-provided Google AI Studio Gemini Developer API key powers his responses.
 
 ## API and model
 
@@ -14,6 +14,14 @@ This is the Gemini Developer API used by Google AI Studio keys, not the separate
 ## Key onboarding
 
 The Windows dashboard provides a masked key field with **Validate & Save** and **Remove Key** actions. Keys are persisted with Windows Credential Manager. Validation calls the Developer API model catalogue (`GET /v1beta/models?pageSize=1`) using the `x-goog-api-key` header; it does not generate a model response or send a chat prompt. Validation runs on a dedicated short-lived worker thread with a current-thread Tokio runtime, not on the Win32 message loop.
+
+## Noxy's personality and interface
+
+Noxy's tone is relaxed, curious, warm, and emotionally attentive. He does not default to task offers or open with 'How can I help?'. He can chat about everyday life, games, music, technology, difficult feelings, or nothing in particular. The application is transparent that Noxy is a digital companion, not a human being.
+
+The native Noxy view includes a chat transcript, message input, clear-conversation action, and a GDI-drawn face. His eyes follow pointer movement, blink on a low-frequency timer, and change expression while listening, thinking, speaking, or handling a connection problem. The animation timer runs only while an eye transition is active; idle blinking uses a single low-frequency timer.
+
+Conversation context remains client-managed in memory for the current app session. Clearing the conversation resets both the local Gemini session and displayed transcript.
 
 ## Privacy by default
 

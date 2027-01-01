@@ -38,7 +38,11 @@
 
 ## Phase 4 — AI companion
 
-- [ ] Gemini API key onboarding and live key validation through the client
+- [x] Noxy personality instruction and name
+- [x] Native companion chat surface with local session context
+- [x] Reactive gaze, blinking, and conversational eye states
+- [x] Gemini API key onboarding and live key validation through the client
+- [ ] Streaming response rendering and persistent local chat history
 - [ ] Model selector and streaming responses
 - [ ] Explicit context toggles (foreground app, selected text, user-provided files)
 - [ ] Local conversation history controls and clear/delete actions
