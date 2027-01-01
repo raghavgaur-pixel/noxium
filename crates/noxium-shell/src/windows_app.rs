@@ -628,7 +628,7 @@ fn send_noxy_message(hwnd: HWND) {
         .name("noxium-noxy-conversation".to_owned())
         .spawn(move || {
             let result = connect_and_talk_to_noxy(&prompt);
-            let invalid_key = matches!(result, Err(NoxyFailure::InvalidKey));
+            let had_error = result.is_err();
             let response = match result {
                 Ok(reply) => {
                     set_status("NOXY IS HERE");
@@ -636,14 +636,17 @@ fn send_noxy_message(hwnd: HWND) {
                 }
                 Err(NoxyFailure::MissingKey) => {
                     COMPANION_READY.store(false, Ordering::Relaxed);
+                    set_status("NOXY NEEDS A CONNECTION");
                     "I can't find our saved connection right now. Let's reconnect when you're ready.".to_owned()
                 }
                 Err(NoxyFailure::InvalidKey) => {
                     let _ = WindowsCredentialStore.delete_gemini_key();
                     COMPANION_READY.store(false, Ordering::Relaxed);
+                    set_status("NOXY'S CONNECTION NEEDS A RESET");
                     "Looks like my connection key stopped working. Let's set it up again together.".to_owned()
                 }
                 Err(NoxyFailure::Connection) => {
+                    set_status("NOXY LOST THE SIGNAL FOR A MOMENT");
                     "Hmm, I lost my train of thought for a second. Could you send that again?".to_owned()
                 }
             };
@@ -651,7 +654,7 @@ fn send_noxy_message(hwnd: HWND) {
             NOXY_BUSY.store(false, Ordering::Relaxed);
             let window = window_handle as HWND;
             unsafe {
-                PostMessageW(window, WM_APP_NOXY_REPLY, usize::from(invalid_key), 0);
+                PostMessageW(window, WM_APP_NOXY_REPLY, usize::from(had_error), 0);
             }
         });
 
@@ -707,7 +710,17 @@ fn set_noxy_mood(hwnd: HWND, mood: NoxyMood) {
         }
     }
     unsafe {
-        SetTimer(hwnd, TIMER_MOOD_RESET, if mood == NoxyMood::Speaking { 1_600 } else { 2_600 }, None);
+        match mood {
+            NoxyMood::Speaking => {
+                SetTimer(hwnd, TIMER_MOOD_RESET, 1_600, None);
+            }
+            NoxyMood::Concerned => {
+                SetTimer(hwnd, TIMER_MOOD_RESET, 2_600, None);
+            }
+            NoxyMood::Idle | NoxyMood::Focused | NoxyMood::Thinking => {
+                KillTimer(hwnd, TIMER_MOOD_RESET);
+            }
+        }
         SetTimer(hwnd, TIMER_EYE_ANIMATION, 32, None);
         InvalidateRect(hwnd, ptr::null(), 0);
     }
