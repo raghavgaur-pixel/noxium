@@ -243,6 +243,9 @@ unsafe extern "system" fn window_proc(
             NOXY_BUSY.store(false, Ordering::Relaxed);
             unsafe {
                 EnableWindow(GetDlgItem(hwnd, CHAT_SEND_ID as i32), 1);
+                if COMPANION_READY.load(Ordering::Relaxed) {
+                    EnableWindow(GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32), 1);
+                }
                 layout_companion_controls(hwnd);
                 refresh_chat_control(hwnd);
                 InvalidateRect(hwnd, ptr::null(), 0);
@@ -743,6 +746,7 @@ fn send_noxy_message(hwnd: HWND) {
     unsafe {
         SetWindowTextW(input, wide("").as_ptr());
         EnableWindow(GetDlgItem(hwnd, CHAT_SEND_ID as i32), 0);
+        EnableWindow(GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32), 0);
         refresh_chat_control(hwnd);
     }
     set_status_and_redraw(hwnd, "NOXY IS THINKING...");
