@@ -314,7 +314,7 @@ fn draw_text(
     y: i32,
     value: &str,
     size: i32,
-    weight: i32,
+    weight: u32,
     foreground: u32,
 ) {
     let face = wide("Segoe UI");
@@ -324,15 +324,15 @@ fn draw_text(
             0,
             0,
             0,
-            weight,
+            weight as i32,
             0,
             0,
             0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            CLEARTYPE_QUALITY as u32,
+            (DEFAULT_PITCH | FF_DONTCARE) as u32,
             face.as_ptr(),
         )
     };
@@ -342,7 +342,7 @@ fn draw_text(
 
     unsafe {
         let old_font = SelectObject(hdc, font);
-        SetBkMode(hdc, TRANSPARENT);
+        SetBkMode(hdc, TRANSPARENT as i32);
         SetTextColor(hdc, foreground);
         let text = wide(value);
         TextOutW(hdc, x, y, text.as_ptr(), (text.len() - 1) as i32);
@@ -355,7 +355,7 @@ fn fill_rect(hdc: windows_sys::Win32::Graphics::Gdi::HDC, rect: &RECT, fill: u32
     let brush = unsafe { CreateSolidBrush(fill) };
     if !brush.is_null() {
         unsafe {
-            windows_sys::Win32::Graphics::Gdi::FillRect(hdc, rect, brush);
+            FillRect(hdc, rect, brush);
             DeleteObject(brush);
         }
     }
