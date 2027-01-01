@@ -10,7 +10,7 @@ Noxium is a native Windows process with a small core library and explicit platfo
 - **Renderer:** Direct2D/DirectWrite/DirectComposition; the renderer must not own business logic.
 - **Core:** versioned preferences, theme tokens, profile state, command routing, and capability policies.
 - **Integrations:** Windows media sessions, audio sessions, notifications, and Discord-supported APIs.
-- **Companion:** provider abstraction; Gemini is the first provider. Network requests are asynchronous and cancellable.
+- **Companion:** isolated provider client; Gemini Developer API is the first provider. Requests are asynchronous and cancellable, and run outside the Win32 UI thread. Each conversation owns a bounded local history.
 
 ## Background-work rules
 
