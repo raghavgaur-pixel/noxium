@@ -197,10 +197,10 @@ fn toggle_game_mode() {
 }
 
 fn set_status(message: &str) {
-    if let Some(status) = STATUS.get() {
-        if let Ok(mut current) = status.lock() {
-            *current = message.to_owned();
-        }
+    if let Some(status) = STATUS.get()
+        && let Ok(mut current) = status.lock()
+    {
+        *current = message.to_owned();
     }
 }
 
