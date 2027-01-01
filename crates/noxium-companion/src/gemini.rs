@@ -161,12 +161,8 @@ impl GeminiClient {
             .map_err(|_| GeminiError::InvalidApiKey)?;
         key_header.set_sensitive(true);
 
-        let mut response = self
-            .http
-            .get(MODELS_ENDPOINT)
-            .header(API_KEY_HEADER, key_header)
-            .send()
-            .await?;
+        let mut response =
+            self.http.get(MODELS_ENDPOINT).header(API_KEY_HEADER, key_header).send().await?;
 
         let status = response.status();
         let mut bytes = Vec::new();
