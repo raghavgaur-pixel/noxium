@@ -8,7 +8,7 @@ use std::{
     ptr,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
 };
@@ -79,6 +79,7 @@ static COMPANION_VIEW: AtomicBool = AtomicBool::new(false);
 static PREFERENCES_VIEW: AtomicBool = AtomicBool::new(false);
 static GAMING_VIEW: AtomicBool = AtomicBool::new(false);
 static GAME_FOREGROUND: AtomicBool = AtomicBool::new(false);
+static ACTIVE_FOREGROUND_PID: AtomicU32 = AtomicU32::new(0);
 static FOREGROUND_APP: OnceLock<Mutex<Option<ForegroundProcess>>> = OnceLock::new();
 static FOREGROUND_MONITOR_READY: AtomicBool = AtomicBool::new(false);
 static TRAY_ICON_READY: AtomicBool = AtomicBool::new(false);
@@ -272,6 +273,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_APP_FOREGROUND_CHANGE => {
             update_foreground_application(hwnd, wparam as HWND);
+            unsafe { layout_companion_controls(hwnd) };
             0
         }
         WM_SIZE => {
@@ -343,10 +345,6 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
-        WM_APP_FOREGROUND_CHANGE => {
-            update_foreground_application(hwnd, wparam as HWND);
-            0
-        }
         WM_APP_NOXY_REPLY => {
             NOXY_BUSY.store(false, Ordering::Relaxed);
             unsafe {
@@ -384,15 +382,7 @@ unsafe extern "system" fn window_proc(
                 GAMING_VIEW.store(false, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
-                    InvalidateRect(hwnd, ptr::null(), 0);
-                }
-                0
-            } else if (18..=206).contains(&x) && (164..=202).contains(&y) {
-                COMPANION_VIEW.store(false, Ordering::Relaxed);
-                PREFERENCES_VIEW.store(false, Ordering::Relaxed);
-                GAMING_VIEW.store(true, Ordering::Relaxed);
-                unsafe {
-                    layout_companion_controls(hwnd);
+                    sync_noxy_animation_timers(hwnd);
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
                 0
@@ -408,7 +398,6 @@ unsafe extern "system" fn window_proc(
             } else if (18..=206).contains(&x) && (212..=250).contains(&y) {
                 COMPANION_VIEW.store(true, Ordering::Relaxed);
                 PREFERENCES_VIEW.store(false, Ordering::Relaxed);
-                GAMING_VIEW.store(false, Ordering::Relaxed);
                 GAMING_VIEW.store(false, Ordering::Relaxed);
                 unsafe {
                     layout_companion_controls(hwnd);
@@ -1095,7 +1084,13 @@ fn set_noxy_mood(hwnd: HWND, mood: NoxyMood) {
     sync_noxy_animation_timers(hwnd);
     let active = unsafe { IsWindowVisible(hwnd) } != 0
         && COMPANION_VIEW.load(Ordering::Relaxed)
-        && !GAME_FOREGROUND.load(Ordering::Relaxed);
+        && !(GAME_FOREGROUND.load(Ordering::Relaxed)
+            && APP_CONFIG
+                .get()
+                .and_then(|config| {
+                    config.lock().ok().map(|config| config.gaming.pause_nonessential_surfaces)
+                })
+                .unwrap_or(false));
     if active {
         unsafe {
             match mood {
@@ -1118,7 +1113,13 @@ fn set_noxy_mood(hwnd: HWND, mood: NoxyMood) {
 fn update_noxy_gaze(hwnd: HWND, x: i32, y: i32) {
     if unsafe { IsWindowVisible(hwnd) } == 0
         || !COMPANION_VIEW.load(Ordering::Relaxed)
-        || GAME_FOREGROUND.load(Ordering::Relaxed)
+        || (GAME_FOREGROUND.load(Ordering::Relaxed)
+            && APP_CONFIG
+                .get()
+                .and_then(|config| {
+                    config.lock().ok().map(|config| config.gaming.pause_nonessential_surfaces)
+                })
+                .unwrap_or(false))
     {
         return;
     }
@@ -1133,6 +1134,19 @@ fn update_noxy_gaze(hwnd: HWND, x: i32, y: i32) {
 }
 
 fn handle_noxy_timer(hwnd: HWND, timer_id: usize) {
+    if unsafe { IsWindowVisible(hwnd) } == 0
+        || !COMPANION_VIEW.load(Ordering::Relaxed)
+        || (GAME_FOREGROUND.load(Ordering::Relaxed)
+            && APP_CONFIG
+                .get()
+                .and_then(|config| {
+                    config.lock().ok().map(|config| config.gaming.pause_nonessential_surfaces)
+                })
+                .unwrap_or(false))
+    {
+        sync_noxy_animation_timers(hwnd);
+        return;
+    }
     match timer_id {
         TIMER_EYE_BLINK => {
             if let Some(eyes) = NOXY_EYES.get()
@@ -1422,10 +1436,12 @@ fn current_game_is_active() -> bool {
 
 fn update_foreground_application(hwnd: HWND, foreground_window: HWND) {
     let Some(process) = windows_foreground::inspect_window(foreground_window) else {
+        ACTIVE_FOREGROUND_PID.store(0, Ordering::Relaxed);
         GAME_FOREGROUND.store(false, Ordering::Relaxed);
         sync_noxy_animation_timers(hwnd);
         return;
     };
+    ACTIVE_FOREGROUND_PID.store(process.process_id, Ordering::Relaxed);
 
     // When Noxium itself becomes foreground, preserve the last external app so the user can
     // add that app to the allow-list from the Gaming page without racing focus changes.
@@ -1454,9 +1470,15 @@ fn update_foreground_application(hwnd: HWND, foreground_window: HWND) {
 }
 
 fn refresh_game_detection(hwnd: HWND) {
-    let active = current_foreground_executable()
-        .as_deref()
-        .is_some_and(|executable| game_mode_enabled() && is_known_game(executable));
+    let active_pid = ACTIVE_FOREGROUND_PID.load(Ordering::Relaxed);
+    let app = current_foreground_application();
+    let active = app.as_ref().is_some_and(|process| {
+        process.process_id == active_pid
+            && active_pid != std::process::id()
+            && process
+                .executable_name()
+                .is_some_and(|executable| game_mode_enabled() && is_known_game(executable))
+    });
     GAME_FOREGROUND.store(active, Ordering::Relaxed);
     sync_noxy_animation_timers(hwnd);
 }
@@ -1498,6 +1520,7 @@ fn add_current_foreground_game(hwnd: HWND) {
     }
     drop(config);
     refresh_game_detection(hwnd);
+    unsafe { layout_companion_controls(hwnd) };
     set_status_and_redraw(hwnd, &format!("ADDED GAME PROFILE / {executable}"));
 }
 
@@ -1526,13 +1549,24 @@ fn remove_current_foreground_game(hwnd: HWND) {
     }
     drop(config);
     refresh_game_detection(hwnd);
+    unsafe { layout_companion_controls(hwnd) };
     set_status_and_redraw(hwnd, &format!("REMOVED GAME PROFILE / {executable}"));
 }
 
 fn sync_noxy_animation_timers(hwnd: HWND) {
+    let pause_for_game = GAME_FOREGROUND.load(Ordering::Relaxed)
+        && APP_CONFIG
+            .get()
+            .and_then(|config| {
+                config
+                    .lock()
+                    .ok()
+                    .map(|config| config.gaming.pause_nonessential_surfaces)
+            })
+            .unwrap_or(false);
     let should_animate = unsafe { IsWindowVisible(hwnd) } != 0
         && COMPANION_VIEW.load(Ordering::Relaxed)
-        && !GAME_FOREGROUND.load(Ordering::Relaxed);
+        && !pause_for_game;
     unsafe {
         if should_animate {
             SetTimer(hwnd, TIMER_EYE_BLINK, 4_300, None);
@@ -1814,6 +1848,7 @@ fn initialize_config() -> Result<(), Box<dyn std::error::Error>> {
     FOREGROUND_APP
         .set(Mutex::new(None))
         .map_err(|_| io::Error::other("foreground application state was initialized more than once"))?;
+    ACTIVE_FOREGROUND_PID.store(0, Ordering::Relaxed);
 
     let has_key = WindowsCredentialStore.read_gemini_key().ok().flatten().is_some();
     COMPANION_READY.store(has_key, Ordering::Relaxed);

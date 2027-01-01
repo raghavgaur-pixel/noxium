@@ -23,7 +23,7 @@ use windows_sys::Win32::{
     },
     UI::{
         Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent, WINEVENTPROC},
-        WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW},
+        WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, PostMessageW},
     },
 };
 
@@ -81,6 +81,10 @@ pub fn start_monitor(hwnd: HWND) -> Result<(), std::io::Error> {
     }
 
     *hook_handle = hook as isize;
+    let current = unsafe { GetForegroundWindow() };
+    unsafe {
+        PostMessageW(hwnd, WM_APP_FOREGROUND_CHANGE, current as usize, 0);
+    }
     Ok(())
 }
 

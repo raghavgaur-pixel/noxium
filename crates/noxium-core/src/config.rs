@@ -30,7 +30,7 @@ pub struct GameProfile {
 impl GameProfile {
     pub fn new(executable: &str) -> Option<Self> {
         let executable = executable.trim();
-        if executable.is_empty() || executable.contains(['\\\\', '/']) {
+        if executable.is_empty() || executable.contains('\\\\') || executable.contains('/') {
             return None;
         }
         Some(Self { executable: executable.to_lowercase() })
