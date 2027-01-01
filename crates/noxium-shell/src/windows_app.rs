@@ -6,10 +6,17 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::PathBuf,
     ptr,
+    thread,
     sync::{Mutex, OnceLock},
 };
 
-use noxium_core::{config::AppConfig, theme::NOXIUM_DARK};
+use noxium_companion::{GeminiClient, GeminiError};
+use noxium_core::{
+    config::AppConfig,
+    secrets::{SecretStore, WindowsCredentialStore},
+    theme::NOXIUM_DARK,
+};
+use zeroize::Zeroizing;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
@@ -21,15 +28,21 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
         CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-        GetClientRect, GetMessageW, IDC_ARROW, LoadCursorW, MSG, PostQuitMessage, RegisterClassW,
-        SW_SHOW, ShowWindow, TranslateMessage, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_PAINT,
-        WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        GetClientRect, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW,
+        LoadCursorW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowTextW,
+        SW_SHOW, ShowWindow, TranslateMessage, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND,
+        WM_LBUTTONUP, WM_PAINT, WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
+        WS_TABSTOP, WS_VISIBLE,
     },
 };
 
 const CLASS_NAME: &str = "NoxiumNativeWindow";
 const WINDOW_TITLE: &str = "Noxium";
 const GAME_BUTTON: (i32, i32, i32, i32) = (286, 496, 488, 538);
+const GEMINI_KEY_EDIT_ID: u16 = 2_001;
+const GEMINI_VALIDATE_BUTTON_ID: u16 = 2_002;
+const GEMINI_REMOVE_BUTTON_ID: u16 = 2_003;
+const WM_APP_GEMINI_VALIDATION: u32 = 0x8001;
 
 static APP_CONFIG: OnceLock<Mutex<AppConfig>> = OnceLock::new();
 static CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -80,6 +93,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(std::io::Error::last_os_error().into());
         }
 
+        create_companion_controls(hwnd, instance);
+        layout_companion_controls(hwnd);
         ShowWindow(hwnd, SW_SHOW);
 
         let mut message: MSG = mem::zeroed();
@@ -106,6 +121,28 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
+        WM_CREATE => 0,
+        WM_SIZE => {
+            unsafe { layout_companion_controls(hwnd) };
+            0
+        }
+        WM_COMMAND => {
+            let control_id = (wparam & 0xFFFF) as u16;
+            let notification = ((wparam >> 16) & 0xFFFF) as u16;
+            if notification == 0 && control_id == GEMINI_VALIDATE_BUTTON_ID {
+                unsafe { begin_gemini_validation(hwnd) };
+                0
+            } else if notification == 0 && control_id == GEMINI_REMOVE_BUTTON_ID {
+                remove_gemini_key(hwnd);
+                0
+            } else {
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            }
+        }
+        WM_APP_GEMINI_VALIDATION => {
+            unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             unsafe { paint_dashboard(hwnd) };
@@ -129,6 +166,176 @@ unsafe extern "system" fn window_proc(
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+unsafe fn create_companion_controls(hwnd: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE) {
+    let edit_class = wide("EDIT");
+    let button_class = wide("BUTTON");
+    let empty = wide("");
+    unsafe {
+        CreateWindowExW(
+            0,
+            edit_class.as_ptr(),
+            empty.as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | 0x20 | 0x80,
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            GEMINI_KEY_EDIT_ID as usize as _,
+            instance,
+            ptr::null(),
+        );
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            wide("VALIDATE & SAVE").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            GEMINI_VALIDATE_BUTTON_ID as usize as _,
+            instance,
+            ptr::null(),
+        );
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            wide("REMOVE KEY").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            0,
+            0,
+            10,
+            10,
+            hwnd,
+            GEMINI_REMOVE_BUTTON_ID as usize as _,
+            instance,
+            ptr::null(),
+        );
+    }
+}
+
+unsafe fn layout_companion_controls(hwnd: HWND) {
+    let mut client: RECT = unsafe { mem::zeroed() };
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let width = client.right - client.left;
+    let content_left = 264;
+    let content_right = width - 40;
+    let gap = 18;
+    let available = (content_right - content_left - gap).max(300);
+    let left_width = available * 56 / 100;
+    let companion_left = content_left + left_width + gap;
+    let input_x = companion_left + 22;
+    let inner_width = (content_right - input_x - 22).max(220);
+    let button_gap = 10;
+    let button_width = (inner_width - button_gap) / 2;
+
+    unsafe {
+        let edit = GetDlgItem(hwnd, GEMINI_KEY_EDIT_ID as i32);
+        let validate = GetDlgItem(hwnd, GEMINI_VALIDATE_BUTTON_ID as i32);
+        let remove = GetDlgItem(hwnd, GEMINI_REMOVE_BUTTON_ID as i32);
+        if !edit.is_null() {
+            MoveWindow(edit, input_x, 478, inner_width, 27, 1);
+        }
+        if !validate.is_null() {
+            MoveWindow(validate, input_x, 511, button_width, 30, 1);
+        }
+        if !remove.is_null() {
+            MoveWindow(
+                remove,
+                input_x + button_width + button_gap,
+                511,
+                button_width,
+                30,
+                1,
+            );
+        }
+    }
+}
+
+unsafe fn begin_gemini_validation(hwnd: HWND) {
+    let edit = unsafe { GetDlgItem(hwnd, GEMINI_KEY_EDIT_ID as i32) };
+    if edit.is_null() {
+        set_status("GEMINI INPUT CONTROL UNAVAILABLE");
+        return;
+    }
+
+    let length = unsafe { GetWindowTextLengthW(edit) };
+    if length <= 0 {
+        set_status("PASTE YOUR GOOGLE AI STUDIO API KEY FIRST");
+        return;
+    }
+
+    let mut buffer = vec![0u16; length as usize + 1];
+    let copied = unsafe { GetWindowTextW(edit, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if copied <= 0 {
+        buffer.fill(0);
+        set_status("COULD NOT READ THE API KEY FIELD");
+        return;
+    }
+
+    let key = Zeroizing::new(String::from_utf16_lossy(&buffer[..copied as usize]));
+    buffer.fill(0);
+    if key.trim().is_empty() {
+        set_status("PASTE YOUR GOOGLE AI STUDIO API KEY FIRST");
+        return;
+    }
+
+    if let Err(error) = WindowsCredentialStore.store_gemini_key(&key) {
+        set_status(&format!("WINDOWS CREDENTIAL MANAGER ERROR: {error}"));
+        return;
+    }
+
+    let key_for_client = key.to_string();
+    set_status("KEY SAVED LOCALLY / CHECKING GOOGLE ACCESS...");
+    unsafe { SetWindowTextW(edit, wide("").as_ptr()) };
+
+    let window_handle = hwnd as isize;
+    thread::spawn(move || {
+        let result = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime.block_on(async move {
+                let client = GeminiClient::new(key_for_client)?;
+                client.validate_api_key().await
+            }),
+            Err(_) => Err(GeminiError::EmptyOutput),
+        };
+
+        let message = match result {
+            Ok(()) => "GEMINI CONNECTED / KEY STORED IN WINDOWS CREDENTIAL MANAGER",
+            Err(GeminiError::Provider { status: 401 | 403, .. })
+            | Err(GeminiError::InvalidApiKey)
+            | Err(GeminiError::MissingApiKey) => {
+                let _ = WindowsCredentialStore.delete_gemini_key();
+                "GEMINI REJECTED THE KEY / REMOVED FROM CREDENTIAL MANAGER"
+            }
+            Err(_) => "GEMINI COULD NOT BE VERIFIED / KEY RETAINED FOR RETRY",
+        };
+
+        set_status(message);
+        let window = window_handle as HWND;
+        unsafe {
+            PostMessageW(window, WM_APP_GEMINI_VALIDATION, 0, 0);
+        }
+    });
+}
+
+fn remove_gemini_key(hwnd: HWND) {
+    match WindowsCredentialStore.delete_gemini_key() {
+        Ok(()) => set_status("GEMINI KEY REMOVED FROM WINDOWS CREDENTIAL MANAGER"),
+        Err(_) => set_status("COULD NOT REMOVE GEMINI KEY"),
+    }
+
+    let edit = unsafe { GetDlgItem(hwnd, GEMINI_KEY_EDIT_ID as i32) };
+    if !edit.is_null() {
+        unsafe { SetWindowTextW(edit, wide("").as_ptr()) };
+    }
+    unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
 }
 
 fn initialize_config() -> Result<(), Box<dyn std::error::Error>> {
@@ -373,7 +580,7 @@ unsafe fn paint_dashboard(hwnd: HWND) {
         hdc,
         companion.left + 22,
         companion.top + 96,
-        "Bring your own Gemini API key.",
+        "Paste your Google AI Studio API key below.",
         10,
         FW_NORMAL,
         color(145, 145, 158),
@@ -381,20 +588,11 @@ unsafe fn paint_dashboard(hwnd: HWND) {
     draw_text(
         hdc,
         companion.left + 22,
-        companion.top + 148,
-        "PRIVATE BY DESIGN",
-        8,
+        companion.top + 120,
+        "KEY IS MASKED / SAVED IN WINDOWS CREDENTIAL MANAGER",
+        7,
         FW_BOLD,
         color(111, 111, 126),
-    );
-    draw_text(
-        hdc,
-        companion.left + 22,
-        companion.top + 168,
-        "KEYS STORED LOCALLY",
-        9,
-        FW_BOLD,
-        color(190, 190, 201),
     );
 
     let footer = height - 70;

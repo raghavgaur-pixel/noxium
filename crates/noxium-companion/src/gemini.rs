@@ -15,6 +15,7 @@ use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
 const ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/interactions";
+const MODELS_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1";
 const API_KEY_HEADER: &str = "x-goog-api-key";
 const API_REVISION_HEADER: &str = "Api-Revision";
 const API_REVISION: &str = "2026-05-20";
@@ -149,6 +150,39 @@ impl GeminiClient {
 
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Validate the API key without generating model output or consuming generation tokens.
+    ///
+    /// This calls the Developer API model catalogue with the key in the sensitive
+    /// x-goog-api-key header. Server redirects remain disabled by the shared client.
+    pub async fn validate_api_key(&self) -> Result<(), GeminiError> {
+        let mut key_header = HeaderValue::from_bytes(self.api_key.as_bytes())
+            .map_err(|_| GeminiError::InvalidApiKey)?;
+        key_header.set_sensitive(true);
+
+        let mut response = self
+            .http
+            .get(MODELS_ENDPOINT)
+            .header(API_KEY_HEADER, key_header)
+            .send()
+            .await?;
+
+        let status = response.status();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len().saturating_add(chunk.len()) > 64 * 1024 {
+                return Err(GeminiError::ResponseTooLarge { limit: 64 * 1024 });
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+
+        if !status.is_success() {
+            return Err(provider_error(status.as_u16(), &bytes, &self.api_key));
+        }
+
+        let _: Value = serde_json::from_slice(&bytes)?;
+        Ok(())
     }
 
     pub fn new_session(
@@ -309,6 +343,15 @@ mod tests {
     fn default_model_matches_google_ai_studio_developer_api() {
         assert_eq!(DEFAULT_MODEL, "gemini-3.8-flash");
         assert!(valid_model(DEFAULT_MODEL));
+    }
+
+    #[test]
+    fn key_validation_uses_the_models_catalogue_without_a_key_in_the_url() {
+        assert_eq!(
+            MODELS_ENDPOINT,
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
+        );
+        assert!(!MODELS_ENDPOINT.contains("key="));
     }
 
     #[test]

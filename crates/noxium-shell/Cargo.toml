@@ -8,6 +8,9 @@ authors.workspace = true
 
 [dependencies]
 noxium-core = { path = "../noxium-core" }
+noxium-companion = { path = "../noxium-companion" }
+tokio.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

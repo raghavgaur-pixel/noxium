@@ -11,6 +11,10 @@ Noxium's first AI provider uses a user-supplied Google AI Studio Gemini Develope
 
 This is the Gemini Developer API used by Google AI Studio keys, not the separate Vertex AI / Gemini Enterprise endpoint.
 
+## Key onboarding
+
+The Windows dashboard provides a masked key field with **Validate & Save** and **Remove Key** actions. Keys are persisted with Windows Credential Manager. Validation calls the Developer API model catalogue (`GET /v1beta/models?pageSize=1`) using the `x-goog-api-key` header; it does not generate a model response or send a chat prompt. Validation runs on a dedicated short-lived worker thread with a current-thread Tokio runtime, not on the Win32 message loop.
+
 ## Privacy by default
 
 Every request sets `store: false`. This disables server-side interaction storage. Noxium retains the bounded conversation steps it needs in a local session and replays them on the next request. The client does not use `previous_interaction_id` or server-side conversation history.
